@@ -74,6 +74,25 @@ boundaries from `objdump`, not a byte walker, to mask `call`/`jmp`/`jcc` rel32.
 Answer: **46 functions changed; over 99.5% identical**, all 46
 enumerated in `2015-10 11.6096/docs/13-client-differences-2013-vs-2015.md` §5.
 
+> **The committed tool did not reproduce that until 2026-07-28.** It printed 484
+> changed. Two bugs: `find_in` declared CHANGED whenever the longest unmasked
+> run was under 5 bytes (killing 6-byte `jmp [IAT]` thunks), and relocations were
+> masked only *inside* objdump-decoded instructions, so they leaked through
+> wherever objdump desynced on embedded data. Both are fixed; the tool now prints
+> exactly the 46, matching an independent re-derivation function-for-function.
+> Three rules that fell out and are worth keeping: mask reloc dwords straight
+> from `.reloc` over the whole function range and never gate that on a
+> disassembler; run `objdump` **per function** (a slice starting at the entry is
+> correctly phased — a whole-`.text` sweep desyncs and mis-masks everything after
+> the first embedded data, which produced a wrong 228); and for a body not found
+> verbatim, accept a match anywhere in a window around the mapped address before
+> calling it changed.
+>
+> **Denominator caveat.** The 46 is exact. The *population* is not: "11,127"
+> reproduces under no counting rule — measured 20,271 distinct `(VA,len)` procs
+> ≥32 B, 21,287 with names, 10,183 distinct bodies after COMDAT folding, 12,798
+> distinct names. Quote "46 changed, >99.5% identical" and nothing more precise.
+
 Durable assets: `tools/relnorm.py`, `tools/binary_diff.py`,
 `tools/pdb_symbols_11.4186.pkl` (39,948 function symbols with address, length
 and owning `.obj`). Everything else from the original session lived in a
@@ -207,6 +226,92 @@ tree; if it is ever needed, the mapping table plus the 2013
 about a third were recovered by reading bytes and measuring symbol spacing. The
 rest are unresolved.
 
+**Untapped, and the biggest remaining asset.** The PDB carries ~1.83 MB of C11
+line records and **730 distinct `.cpp` source paths** (not 1,460 — that figure
+was a doubled count), giving VA → real `file:line`. `pdb_symbols_11.4186.pkl`
+does not capture it — only `mods`/`procs`/`pubs`/`sections`. Extracting it would
+beat the current `.obj` granularity: true source filenames, and visibility into
+what was inlined from which header.
+
+---
+
+## Memory footprint — the accounting (2026-07-28)
+
+Done statically, for the 15-client use case. What it is *not*: the static image
+is only 5.4 MB (`SizeOfImage` 5,685,248, of which 845,780 is `.data` BSS); the
+single 100 MB `VirtualAlloc` is `MEM_RESERVE` only *and* gated on a debug flag
+cleared at startup, so it costs nothing; the largest fixed allocation anywhere is
+`BTree::CreateTree` at 173,604 B. So essentially all of 550–650 MB is dynamic.
+
+**The structural finding: nothing responds to system-memory pressure.** The only
+reclaim path is `SceneTool::PurgeOldGraphicsResources`, at most every 5 s and
+only if `RenderDeviceD3D::IsAvailableVideoMemoryLow` — which returns false
+whenever total VRAM ≥ 12 MB, available ≥ 24 MB, *and* available ≥ ¼ of total. On
+a modern card that is permanently false and the purge never fires at all. Even
+when it does, `m_bIsThrashable` defaults to 0 so most resources are ineligible,
+and `PurgeResource` only sets `m_bIsLost = 1` — the object stays in
+`s_Resources` and only the D3D-side payload is released. A steady 550–650 MB is
+therefore expected behaviour, not a leak: what the client loads, it keeps.
+
+Levers, ranked: the **palette leak** (~19.8 MB/hr/client — across 15 clients
+~297 MB/hr aggregate, the largest recoverable amount, and the 15-byte fix is
+already designed); then **draw distance**, where `mid_width = 2·mid_radius + 1`
+and preset radii are 3/5/8/11/15, so resident blocks go 961 at r=15 versus 289 at
+r=8 — the block structures are cheap (`CLandBlock` 304 B, `CLandBlockInfo` 96 B,
+~285 KB even at max) but they pin the distinct textures and meshes that nothing
+ever evicts. Freelist caps are not a lever (see User context).
+
+**Measurement point:** the client already tracks `g_nTotalTextureRemoteBytes` and
+`g_nTotalSurfaceRemoteBytes`, and `ProfilerUI::Render` is the sole
+`GlobalMemoryStatus` caller and prints a "Memory Counters" block.
+
+**Limit:** the dominant consumer is DAT-loaded texture/mesh payload, which cannot
+be sized without the DAT files. The ceiling and the knobs are established; a
+precise attribution of the 550–650 MB is not.
+
+---
+
+## Single-instance enforcement is live — relevant to multi-boxing
+
+`Client::Init` dispatches `Client::IsAlreadyRunning` through vtable slot `+0x80`;
+it does `CreateSemaphoreA(NULL, 0, 1, "Empyrean Client")` and checks
+`GetLastError() == 183`. On a hit `Init` branches to `xor al,al; ret 0xc` — the
+same failure return every other failed init step uses. **The retail client
+refuses to start a second instance.** Running ~15 therefore depends on patching
+this out. Verified in both builds:
+
+| Build | VA | file offset | bytes | patch |
+|---|---|---|---|---|
+| 11.4186 | `0x00411E4A` | `0x011E4A` | `75 6C` | → `90 90` |
+| 11.6096 | `0x004121AA` | `0x0121AA` | `75 6C` | → `90 90` |
+
+Alternatively patch `IsAlreadyRunning` itself (`0x00411F40` / `0x004122A0`) to
+`32 C0 C3` (`xor al,al; ret`), which also avoids creating the named semaphore —
+marginally cleaner with 15 processes. Static analysis only; untested at runtime.
+
+---
+
+## Verification status
+
+All fifteen analysis documents were re-verified against the binaries in
+2026-07-27/28. They held up: every reproducible formula and load-bearing
+conclusion checked out. The recurring defect was citation drift (line numbers off
+by a few) plus stale cross-document summaries, all since corrected. Substantive
+fixes made at the time are listed in the git history around that date.
+
+Two leaks reported externally were then checked (`11-…md` §4b): **leak 6
+confirmed** (inventory icon pool trimmed only while its panel is visible), **leak
+5 retracted** — the `PurgeResource` stub, the vtable census and the flag-and-skip
+loop are all real, but neither named class reaches that path, so it is recorded
+as a worked negative. Do not patch those vtables on the strength of the original
+report.
+
+**Two lessons from that pass, both of which produced wrong answers before being
+caught.** Verify a *mechanism end to end*, not just its components — leak 5's
+parts were all real and the conclusion was still false. And plain per-line `grep`
+gives false negatives on this repo's prose, because phrases wrap across lines;
+normalise newlines first. Both errors were caught only by re-checking.
+
 ---
 
 ## User context
@@ -214,8 +319,15 @@ rest are unresolved.
 The user runs **roughly 15 clients concurrently** and cares about memory
 footprint (observed 550–650 MB each) more than visuals or frame rate. That
 framing matters for prioritisation: the palette leak (~19 MB/hr/client) and draw
-distance and DAT freelist caps are the levers that matter; Direct3D 11 migration
-is not, and was assessed and advised against for their purposes.
+distance are the levers that matter; Direct3D 11 migration is not, and was
+assessed and advised against for their purposes.
+
+**Correcting an earlier version of this note: DAT freelist caps are *not* a
+lever.** They were listed here alongside the other two. Measured: 67
+registrations, Σideal 1,336 / Σmax 3,988 objects, and these are *freelists* —
+dead object shells held for reuse, payloads already released, on the order of
+hundreds of KB against 550–650 MB. Tuning them buys nothing. See the footprint
+accounting below.
 
 They push back on unsupported claims and asked explicitly for type assumptions to
 be removed rather than papered over. Match that standard.
