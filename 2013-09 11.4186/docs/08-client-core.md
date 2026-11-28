@@ -70,6 +70,15 @@ not `0x4000`). **`0x100`'s meaning is unknown** — `InitDebug` clears it (65060
 parsing happens *after* `Turbine::Debug::Init`, **`-debug 0x200` cannot
 retroactively install the crash handler.**
 
+> **Correction (2026-11-28).** Both `0x100` and `0x400` have readers. `0x400` is
+> also tested on the DAT worker thread: `PortalThread::_portal_startup` calls
+> `IsDebugFlagSet(0x400)` at 0x65DA62 and, if it is set,
+> `SetFloatingPointException(1, 8)`. That thread is started by `CLCache::Init`
+> from `Client::InitDatabase`, after parsing, so `-debug` can reach this path.
+> `0x100` is read as part of the whole word: `AC1ClientChatManager::Init` passes
+> `~DebugFlags | 0x1600` to the chat library's `CreateChatClient`
+> (0x556ABE–0x556AD1), so what the bit means is decided inside that DLL.
+
 ### Init order
 
 `gmClient::Init` (acclient.c:63384) forces a minimum resolution of 800×600, then
@@ -78,7 +87,11 @@ retroactively install the crash handler.**
 - `_set_new_handler(portal_new_handler)` — pops "OUT OF MEMORY" and calls
   `DebugBreak` (acclient.c:77270)
 - single-instance check: `CreateSemaphoreA(0, 0, 1, "Empyrean Client")`
-  (acclient.c:78079), duplicate detected via `GetLastError() == 183`
+  (acclient.c:78079), duplicate detected via `GetLastError() == 183`. On a
+  duplicate, `Client::IsAlreadyRunning` (0x411F40) first shows a modal message
+  box (`PlatformString::DisplayString(0xCC)` at 0x411F95 → `DisplayFinalString`
+  → `MessageBoxW` at 0x43CE86) and only then returns true, failing `Init`.
+  (Added 2026-11-28.)
 - Win9x check loading `unicows.dll`
 - `Timer::Init`, `Random::Seed`
 - factory-made `GlobalEventHandler` and `QualityRegistrar`
@@ -164,10 +177,11 @@ if ( Device::DoEventLoop() ) {                  // quit during handshake
 }
 ```
 
-Note it omits `ProcessLogonEventQueue` and `PacketController::UseTime` — during
-the login spin the logon queue is drained by `Client::Connect` itself — but it
-**does** run the full world tick and render. That is why the 3D scene keeps
-animating behind the connecting screen.
+Note it omits `ProcessLogonEventQueue` and `PacketController::UseTime` — the
+logon queue is drained only by `Client::UseTime`, whose call at 0x411C62 is
+`ProcessLogonEventQueue`'s sole call site, and not by `Client::Connect`
+(Corrected 2026-11-28) — but it **does** run the full world tick and render.
+That is why the 3D scene keeps animating behind the connecting screen.
 
 ### The indirect call
 
@@ -285,6 +299,12 @@ sibling forwarders `GetFromEnumStatic` and `GetDIDFromEnumStatic` have eight cal
 sites each, so the pattern is normally used. Most likely retained because the
 linker keeps the whole `DBCache.obj` COMDAT set.
 
+> **Correction (2026-11-28).** `PreFetchStatic` is referenced. The 5-byte
+> `DBObj::PreFetch` (0x4151B0) is a `jmp` to it (0x413780), and that thunk has 8
+> call sites in the `PreFetchCells` family: `LScape` (2), `CEnvCell` (4),
+> `CLandBlock` and `CBldPortal`. The decompilation shows those 8 calls as
+> `DBObj::PreFetch`, not as the thunk's target.
+
 **`UIFlow::Update` is dispatched through the COM-like component vtable and its
 caller cannot be identified from these artifacts.** It has zero call sites in all
 four decompilations. There is no `UIFlowVtbl` in the header — `UIFlow` derives
@@ -294,11 +314,22 @@ tick. Every other `UIFlow` method shows the same two-occurrence pattern, so the
 whole class is reached through the `Turbine_GUID`-keyed registry. Resolving the
 caller would need the binary's `.rdata`.
 
+> **Correction (2026-11-28).** The binary identifies the caller.
+> `UIFlow::Update` (0x479430) is slot `+0x28` of the `UIFlow` vtable at
+> 0x79E20C, so that vtable has more than the six `Interface` slots. The only call
+> to that slot through `UIFlow::m_instance` is in
+> `UIPersistantData::RecvNotice_CharacterSet` (`call [edx+0x28]` at 0x47991C);
+> none of the other 18 references to `m_instance` calls it. It is not a
+> per-frame function, and UI-mode changes are applied elsewhere (§4).
+
 One refinement on the `__usercall` argument: it holds for `SceneTool::EndFrame`,
 whose 2013 prototype is a garbage nine-argument form versus the clean 2015
 `(char a1@<bl>)`. But `UIElementManager::UseTime` has the **identical** prototype
 in both builds, so its register arguments reflect a genuine calling convention,
-not a recovery artifact.
+not a recovery artifact. (Corrected 2026-11-28: the binary says otherwise. At
+0x45CFD0 it is a plain `thiscall`: it reads only `ecx`, takes no stack
+arguments, and ends in a tail `jmp` to `DrawDirtyRegions`. The `a2@<edi>` in
+both decompilations is an artifact too.)
 
 ### What is observable
 
@@ -375,8 +406,12 @@ to unrelated reuses of the `0x1000000x` well-known-ID space: input-map IDs
 (213131, 435396), element-class IDs (240519), and string-table IDs (63055).
 
 Transitions are `UIFramework::QueueUIMode` calls consumed on the next
-`UIFlow::Update`. `CharGenState` (acclient.h:40074) is the char-gen model,
-submitted via `Proto_UI::SendCharGenResult` (acclient.c:278661) with the server
+`UIFlow::Update`. (Corrected 2026-11-28: they are consumed by
+`UIFlow::ListenToGlobalMessage` (0x4797A0), which on global message 3 calls
+`UIFlow::UseNewMode` when a mode is pending at `UIFlow+0x90`, the field
+`QueueUIMode` writes at 0x4793DC. `UIElementManager::UseTime` broadcasts
+message 3 every frame, at 0x45CFFB.) `CharGenState` (acclient.h:40074) is the
+char-gen model, submitted via `Proto_UI::SendCharGenResult` (acclient.c:278661) with the server
 verdict returned through `RecvNotice_CharGenVerificationResponse`
 (acclient.c:278557).
 
@@ -451,7 +486,9 @@ and the whole `SalvagePanel_*` family. Also note the getter is
 methods) and 0x559E50 (seven), both returning `0x80004005`; the split is just
 `ret 8` versus `ret 4`. They are: `GetBusyCount`, `IncrementBusyCount`,
 `DecrementBusyCount`, `SetSelectedStackCount`, `GetChatState`, five of the six
-`TradeWindow_*`, and all six `SalvagePanel_*`.
+`TradeWindow_*`, and all six `SalvagePanel_*`. `GetIsOutdoors` (slot 26,
+0x559F70) is inert as well: `mov eax,0x80004001; ret 8`, i.e. `E_NOTIMPL`.
+(Added 2026-11-28.)
 
 `TradeWindow_Clear` (0x55A0C0, acclient.c:393313) is **real** — it calls
 `CM_Trade::Event_ResetTrade()`.
@@ -462,6 +499,12 @@ and `GetSelectedStackCount` (0x6B3DC0) is a 5-byte `return 0` folded with 16
 unrelated functions. Callers cannot detect these —
 `IAsheronsCallImpl::CastSpell` (0x559DC0, acclient.c:393120–393124) depends on
 `GetCombatMode` writing a value and therefore always takes its failure path.
+
+A second DLL hook sits outside `APIManager`. `Client::Connect` does
+`LoadLibraryA("acpl.dll")`, falling back to `"pl.dll"`, by bare name and so
+from the default search path. It resolves `LogWireDataReceived` and
+`LogWireDataSent` and passes them to `ClientNet::Init` (0x412EB0–0x412F19;
+2015 0x413210). (Added 2026-11-28.)
 
 ---
 
@@ -477,11 +520,13 @@ profile API — `WritePrivateProfileStringA` in `UserPreferences::Save`
 Preferences **are** saved on exit: `Client::CleanupPreferences` calls
 `UserPreferences::Save()` then `Cleanup()` (acclient.c:77286–77287).
 
-Registration is two-tier. `UserPreferences::RegisterPreference` (44 sites) binds a
-C++ storage address to a name. `UIPreferences::AttachPreference(name, dataType,
-stringTableID, displayToken, tooltipToken)` (36 sites) additionally exposes it in
+Registration is two-tier. `UserPreferences::RegisterPreference` (36 sites,
+across four overloads) binds a C++ storage address to a name.
+`UIPreferences::AttachPreference(name, dataType, stringTableID, displayToken,
+tooltipToken)` (34 sites) additionally exposes it in
 the options UI, with `SetPreferenceRange` for floats (dataType 3 = float,
-4 = bool).
+4 = bool). (Corrected 2026-11-28: the counts were 44 and 36; these are `call`
+sites in the binary.)
 
 Recovered groups: `Net_*` (BindInterface, ComputeUniquePort, UserSpecifiedPort);
 `Render_*` (16 keys — see `06-rendering.md` §11); `Sound_*` (8 keys — see
@@ -585,7 +630,10 @@ handling of any kind" would be too strong. `WinMainCRTStartup` still carries the
 standard MSVC CRT `__try/__except(_XcptFilter)` frame around `WinMain` (the
 `CPPEH_RECORD ms_exc` that Hex-Rays elided), `IError::AddDataErrorHandlers`
 (61094) is installed, and `CrashCleaners::CallCrashCleaners` exists as
-registered machinery whose reachability was not examined.
+registered machinery whose reachability was not examined. (Added 2026-11-28:
+it is reachable. `Turbine::Debug::Abort` calls it at 0x405BB9, and `Abort` is
+called from `CLCache::OnServerInterrogation` (0x4FA5D4) and
+`CLCache::OnSaveRequestFinished` (0x4FC354), among others.)
 
 `Logger` / `LogController` (acclient.c:74089 onward) still work — a per-category
 handler table fanning out to `ConsoleOutputHandler`,
@@ -594,6 +642,12 @@ acclient.c:74161), `TextFileOutputHandler`, and
 `TimestamppedTextFileOutputHandler`. The `g_strEmailAssertions` global exists and is assigned at acclient.c:65096 —
 but the value `WinMain` passes is `&name`, and acclient.c:39028 declares
 `char name = '\0';`. **The assert-email string is empty in this build.**
+
+Log-file naming is multi-instance aware. `TextFileOutputHandler`'s constructor
+(0x40EE20) asks `InstanceDiviner::AllocateIndex` (0x40E820) for the lowest N ≥ 1
+whose named mutex `"<exe>_N"` (`"%s_%d"`, `CreateMutexA`) does not already
+exist, and appends `_N` to the log name unless N is 1. Concurrent clients
+therefore write `acclient.log`, `acclient_2.log`, and so on. (Added 2026-11-28.)
 
 ### Anti-cheat: no *local* integrity code — but there is a server-driven audit
 
@@ -656,6 +710,9 @@ base+12 and, when it equals −1, computes `compute_str_hash` and caches it ther
 matching — while its *other* type, `AC1Legacy::PSRefBuffer<char>`
 (acclient.h:25338), lists `m_len, m_size, m_hash` and is **wrong**. Growth is powers of two
 via `bsr` up to `0x10000`, then 64 KB granularity; minimum block `0x24` bytes.
+For lengths from 16 to `0x10000` the capacity is the next power of two above
+2 × length (`add eax,eax; bsr; shl` at 0x4012DE–0x4012F6), so a string's buffer
+is 2–4× its length. (Added 2026-11-28.)
 
 Strings are ref-counted copy-on-write: assignment bumps the count, mutators call
 `break_reference` first (`SetAtIndex`, acclient.c:67702). The inlined destructor
@@ -670,6 +727,13 @@ linked queue used for NetBlob queues.
 `_STL` is **STLport**: `_STL::__node_alloc<1,0>::_S_chunk_alloc`
 (acclient.c:63479) uses 8-byte size classes up to `0x80` (16 free lists), taking
 chunks from `operator new`.
+
+The EXE has no heap of its own: `HeapCreate` is not imported, and `VirtualAlloc`
+has one call site, the gated pool in §9 (0x406069). The `GrowBuffer` free list
+(§11) is dead. `GrowExact` and `FreeBuffer` use it only when byte `+0x12` is set
+(0x406FBD, 0x406B8D); the only setter found is
+`SmartBuffer::ReconfigureAllocation`, for flag 8 (0x4071B4), and all 23 of its
+call sites pass 1. (Added 2026-11-28.)
 
 `PSUtils` is a path and parsing toolbox: `get_directory`, `change_extension`,
 `create_directory`, `explode`, `widify` / `narrowify`, `is_int32` / `is_double`,
@@ -771,8 +835,10 @@ every "is this really function X" and "how big is it" question instantly.
 
 **Correction to an earlier draft: the PDB *does* carry line information** —
 roughly 1.83 MB of C11 line records across the module streams, plus **730
-distinct `.cpp` source paths** under `d:\ac1_sep13\src\…`, `d:\core\core_dev\src\…`,
-and `d:\ac2_sdk\…`. VA→`file:line` resolution is therefore available, which is a
+distinct `.cpp` source paths** under `d:\ac1_sep13\src\…`, `d:\ac1_sep13\portal\…`,
+`d:\ac1_sep13\ac\…`, `d:\core\core_dev\src\…`, and `d:\ac2_sdk\…` (Corrected
+2026-11-28: the `\portal` and `\ac` roots, 214 and 134 of the paths, were
+missing). VA→`file:line` resolution is therefore available, which is a
 materially more capable artifact than earlier drafts assumed.
 
 Also note the 16,232 figure is the `S_GPROC32` (global) count; there are a
@@ -794,13 +860,18 @@ static library:
   `diskcon`, `engine_database`, `engine_cevents`
 - `PORTAL/*` — `cphysobj`, `cgeometry`, `clinet`, `canim`, `cregion`, `ccell`,
   `sound`, `newnet`, `objdesc`
+- `CORE/*` — `core_utils`, `cryptosystem`, `debug_common`, `hash`, `mathlib`,
+  `newthread`, … — 54 modules built under `d:\core\core_dev\output\obj\CORE\`
+  and linked as `turbinecore.lib` (the 50 objs listed below) and
+  `turbineperfmon.lib` (4). (Added 2026-11-28.)
 
 Third-party: `turbinecore.lib` (50 objs), `d3dx9.lib` (162), `unicoWS.lib` (60),
 `ijl15l.lib` (33 — Intel JPEG Library), `MSVCRT.lib` (29), plus the DirectShow
 `renbase.obj`.
 
-**This confirms the `Portal*` / `AC*` / `gm*` naming is a genuine four-layer
-library split, not merely a prefix convention.**
+**This confirms the `Portal*` / `AC*` / `gm*` naming is a genuine five-layer
+library split, not merely a prefix convention.** (Corrected 2026-11-28: this
+said four layers; CORE is the fifth.)
 
 ---
 
@@ -814,6 +885,18 @@ library split, not merely a prefix convention.**
 attached to them are not. Consequently the first pass's "`-usemem` is effectively
 vestigial" claim is **unverifiable** — the flag does write a bool member, but
 which one cannot be determined without the binary.
+
+> **Correction (2026-11-28).** The member names are right; the decompiled code
+> applies them 4 bytes low. `BuildCommandLineArgs` and `EvaluateCommandLineArg`
+> run on the `ArgumentParser` sub-object at `Client+4` (`EvaluateCommandLineArg`
+> is slot `+0x3C` of that sub-object's vtable at 0x794CF8), and Hex-Rays types
+> that `this` as a `Client*`. With the +4 adjustment, `-account` writes
+> `m_account` (`Client+0x74`), `-rodat` writes `m_fReadOnlyDatFiles`
+> (`Client+0x70`, default 1 at 0x412BB3), and `-usemem` writes
+> `m_fUseMemoryManager` (`Client+0x6C`). `m_fWindowed` (`Client+0x68`) is a
+> constant 1 that `Client::InitUI` passes to `Device::Init`. The binary also
+> settles `-usemem`: `Client+0x6C` has no reader, so it is inert
+> (`14-command-line-arguments.md` §5, in the 2015 docs folder).
 
 **Duplicate static constants across translation units.** `MIN_QUANTUM` has 100
 copies; only the `_93` and `_97` variants are live. Before citing a constant's

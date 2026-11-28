@@ -98,7 +98,7 @@ client and server, the recurring code idioms, and the decompiler traps.
 | `08-client-core.md` | Startup, main loop, commands, plugin API, infrastructure | `Client`, `APIManager`, `AC1Legacy`, `InterfaceSystem` |
 | `09-audio.md` | DirectSound backend, sound tables, ambient beds | `SoundManager`, `CSoundTable`, `Ambient` |
 | `10-crypto-obfuscation.md` | **Cross-cutting:** every encryption, obfuscation, hash, PRNG, checksum and encoding, with reproducible formulas | `CryptoSystem`, `QTIsaac`, `SpellFormula`, `PortalChecksum` |
-| `11-memory-leak-investigation.md` | **Defect report:** three confirmed memory leaks in object teardown and icon lifetime, with fixes | `CObjectMaint`, `ACCWeenieObject`, `IconData` |
+| `11-memory-leak-investigation.md` | **Defect report:** four memory leaks (the `Palette` over-reference dominates) plus the structural reasons system RAM is never returned, with fixes | `Palette`, `CObjectMaint`, `ACCWeenieObject`, `IconData` |
 
 ## These notes also describe the 2015 client
 
@@ -107,7 +107,7 @@ repository) have been compared byte for byte, masking only the operands that nec
 PE relocation table and real instruction boundaries, not a heuristic scan).
 
 **Over 99.5% of functions are byte-for-byte identical between 11.4186 and
-11.6096. Only 46 changed.** Cryptography, the DAT container and cache
+11.6096. Only 46 changed** (among functions of 32 bytes or more; 117 pairs of smaller initializers, a few new functions and some data constants also changed — see doc 13). Cryptography, the DAT container and cache
 layer, rendering, the UI framework, object maintenance, audio and the plugin API
 have **zero** changed functions between the two builds; physics has three (all
 about when a jump is permitted) and networking two.

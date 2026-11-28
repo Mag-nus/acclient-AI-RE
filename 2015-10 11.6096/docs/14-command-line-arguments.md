@@ -2,8 +2,10 @@
 
 Complete reference for `acclient.exe`, derived from the binaries rather than
 from documentation. **Everything here is identical in 11.4186 and 11.6096** —
-every function involved compares byte-for-byte between the two builds, so no
-argument was added, removed or changed in 2015.
+every function involved compares byte-for-byte between the two builds, except
+`Client::Client`, which differs only in ending `ret 4` instead of `ret` (doc 13
+§5), so no argument was added, removed or changed in 2015. (Corrected
+2026-11-28: `Client::Client` is not byte-identical.)
 
 ---
 
@@ -35,8 +37,19 @@ One argument, **`usemem`, does nothing at all** — see §5.
 | `outport` | yes | `<1-65535>: Specify the outgoing network port to use.` |
 | `language` | yes | `<string>: Language to run the client in.` |
 | `prefs` | yes | `<string>: Specify the preferences file to use.` |
-| `rodat` | no (flag) | `Opens the DAT files readonly` |
+| `rodat` | optional (see below) | `Opens the DAT files readonly` |
 | `usemem` | no (flag) | `Enables the use of the memory manager.` — **inert, see §5** |
+
+> **Correction (2026-11-28).** `rodat` is not a flag. It is registered with type
+> code `0x03`, an optional value (§4), and `Client::EvaluateCommandLineArg` sets
+> the read-only flag at `Client+0x70` to *whether the value is empty*
+> (`cmp edx,0x1; sete cl` on the string length, `0x004126F7`–`0x004126FE`). The
+> flag defaults to 1 (`Client::Client`, `0x00412BB3`), so a bare `-rodat`, or no
+> `-rodat` at all, opens the DATs read-only. **Any value, such as `-rodat 1`,
+> opens them read-write.** `DiskDev::Open_File` (`0x00676DAD`–`0x00676DD5`) then
+> requests `GENERIC_READ|GENERIC_WRITE` while always sharing `FILE_SHARE_READ`
+> only, so one such client stops every later client from opening the DATs.
+> Addresses are 11.4186; all three functions behave identically in 11.6096.
 
 ## 2. Game and login arguments — `gmClient::BuildCommandLineArgs`
 
@@ -137,11 +150,24 @@ thunk, then invokes `ParseArgs` through the vtable. (`ParseCommandLine` itself
 does the same `Convert` + virtual-`ParseArgs` sequence, but nothing was found to
 invoke it.)
 
-`ArgumentParser::EvaluateCommandLineArg` switches on the argument's type code and
-converts the supplied text with `sscanf`-style formats — `%d`, `%hu`, `%f`,
-`%lf`. The type code is an enum, not a bitfield; the values that appear in this
-binary are `0x01`, `0x02`, `0x03`, `0x11`, `0x22`, `0x32` and `0x3A`, of which
-`0x01`, `0x03` and `0x11` are the valueless flags.
+`ArgumentParser::EvaluateCommandLineArg` switches on the argument's type code.
+The type code is a bitfield, not an enum. Its low nibble is the arity, which
+`ParseArgs` masks with `0xF` and compares against 3, 2 and 1 (`0x0040A1C2`,
+`0x0040A246`, `0x0040A327`): 1 = flag, 2 = value required, 3 = optional value.
+Its high nibble names the conversion. `EvaluateCommandLineArg`'s jump table
+(`0x004082C8`, indexed through the byte table at `0x004082EC`) handles `0x11`
+(store a constant), `0x22` (`strtol(s, NULL, 0)`), `0x32` (copy the string),
+`0x42` / `0x52` / `0x62` (`sscanf` with `%f` / `%lf` / `%hu`), `0x71` (store a
+constant bool) and `0x82` (`sscanf` `%d`, reduced to a bool). Any other code
+falls to the default and is left to the `Client` / `gmClient` override. The
+values registered in this binary are `0x01`, `0x02`, `0x03`, `0x11`, `0x22`,
+`0x32` and `0x3A`, so the flags are `0x01` (`glsticket`) and `0x11` (`usemem`),
+and `0x03` (`rodat`) takes an optional value. No registered argument reaches a
+`sscanf` case: `port` and `outport` (`0x22`) go through `strtol` base 0, and
+`debug` (`0x02`) through `strtoul(s, NULL, 0)` in `Client::EvaluateCommandLineArg`
+(`0x004125E9`), so hex values such as `0x200` are accepted. (Corrected
+2026-11-28: this paragraph called the type code an enum, counted `0x03` as a
+flag, and said values are converted with `sscanf`.)
 
 Error strings the parser can emit:
 

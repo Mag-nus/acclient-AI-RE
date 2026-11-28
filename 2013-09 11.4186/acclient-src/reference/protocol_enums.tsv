@@ -296,22 +296,22 @@ ChatType	7	0x7	SocietyCelHan	hex
 ChatType	8	0x8	SocietyEldWeb	hex
 ChatType	9	0x9	SocietyRadBlo	hex
 ChatType	10	0xA	Olthoi	hex
-ChessMoveResult	-272	0x-110	FailureCastlePieceMoved	hex (power-of-two)
-ChessMoveResult	-265	0x-109	FailureCastleThroughCheck	hex (power-of-two)
-ChessMoveResult	-264	0x-108	FailureCastleOutOfCheck	hex (power-of-two)
-ChessMoveResult	-263	0x-107	FailurePathBlocked	hex (power-of-two)
-ChessMoveResult	-262	0x-106	FailureCannotMoveIntoCheck	hex (power-of-two)
-ChessMoveResult	-261	0x-105	FailureAttackingOwnPiece	hex (power-of-two)
-ChessMoveResult	-260	0x-104	FailureMovedPieceOffBoard	hex (power-of-two)
-ChessMoveResult	-259	0x-103	FailureMovingOpponentPiece	hex (power-of-two)
-ChessMoveResult	-258	0x-102	FailureMovingEmptySquare	hex (power-of-two)
-ChessMoveResult	-257	0x-101	FailureInvalidDistance	hex (power-of-two)
-ChessMoveResult	-256	0x-100	FailureInvalidDirection	hex (power-of-two)
-ChessMoveResult	-3	0x-3	FailureNotYourTurn	hex (power-of-two)
-ChessMoveResult	0	0x0	FailureInvalidMove	hex (power-of-two)
-ChessMoveResult	1	0x1	Success	hex (power-of-two)
-ChessMoveResult	1024	0x400	OpponentInCheck	hex (power-of-two)
-ChessMoveResult	2048	0x800	CheckMatedOpponent	hex (power-of-two)
+ChessMoveResult	-110	0x-6E	FailureCastlePieceMoved	mixed (binary-checked)
+ChessMoveResult	-109	0x-6D	FailureCastleThroughCheck	mixed (binary-checked)
+ChessMoveResult	-108	0x-6C	FailureCastleOutOfCheck	mixed (binary-checked)
+ChessMoveResult	-107	0x-6B	FailurePathBlocked	mixed (binary-checked)
+ChessMoveResult	-106	0x-6A	FailureCannotMoveIntoCheck	mixed (binary-checked)
+ChessMoveResult	-105	0x-69	FailureAttackingOwnPiece	mixed (binary-checked)
+ChessMoveResult	-104	0x-68	FailureMovedPieceOffBoard	mixed (binary-checked)
+ChessMoveResult	-103	0x-67	FailureMovingOpponentPiece	mixed (binary-checked)
+ChessMoveResult	-102	0x-66	FailureMovingEmptySquare	mixed (binary-checked)
+ChessMoveResult	-101	0x-65	FailureInvalidDistance	mixed (binary-checked)
+ChessMoveResult	-100	0x-64	FailureInvalidDirection	mixed (binary-checked)
+ChessMoveResult	-3	0x-3	FailureNotYourTurn	mixed (binary-checked)
+ChessMoveResult	0	0x0	FailureInvalidMove	mixed (binary-checked)
+ChessMoveResult	1	0x1	Success	mixed (binary-checked)
+ChessMoveResult	1024	0x400	OpponentInCheck	mixed (binary-checked)
+ChessMoveResult	2048	0x800	CheckMatedOpponent	mixed (binary-checked)
 CombatMode	1	0x1	NonCombat	hex
 CombatMode	2	0x2	Melee	hex
 CombatMode	4	0x4	Missle	hex

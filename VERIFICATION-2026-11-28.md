@@ -3,8 +3,14 @@
 A second full pass over every analysis document, the reference tables, the
 11.6096 symbol-transplant table and the factual claims in `CLAUDE.md`, done
 independently of the 2026-07 verification and with the binaries as the
-authority. **Nothing in the existing documents has been changed yet**; this file
-records what was found so the corrections can be applied deliberately.
+authority. **Status: applied 2026-11-28.** Every correction below has been written into
+the documents, `CLAUDE.md`, the READMEs and the reference tables, marked inline
+with "(Corrected 2026-11-28)" or "(Added 2026-11-28)".
+
+Items not marked ✓ were re-checked in the binary by the editor before they were
+written, so every applied item now has two independent checks. Where a re-check
+disagreed with this file, the binary was followed, and the entry here was
+amended. §8 lists what turned up during application and has **not** been applied.
 
 ## How it was done
 
@@ -225,15 +231,17 @@ handlers, anything reached only through virtual calls, and `m_PendingGets`.
   total is bounded by region.
 - **Spell and spell-component icon caches are never evicted, even on relog.**
   `GetSpellIcon` / `GetSpellComponentIcon` (2015 `0x569990` / `0x569A50`) keep
-  one 32×32 surface per ID, about 4.4 KB each. Two agents found this; it is
+  one 32×32 surface plus a `Graphic` per ID: a 4 KB pixel buffer at 32 bpp plus
+  the objects. The "~4.4 KB" total is an estimate. Two agents found this; it is
   bounded.
 - **The spellbook builds a full `UIElement_UIItem`** (`new 0x6C8` plus layout
-  children) **per known spell**.
+  children) **per listed spell**, i.e. per known spell that `IsFilteredOut` does
+  not reject.
 - **Each `UIElement` deep-copies its description subtree**
   (`HashTable<ulong,ElementDesc>::operator=`, `0x699FF0`).
 - **Text costs 44 B per character** (`push 0x2C` at `0x472962` ✓). A generic
-  text element's default cap is `0xFFFF` characters, about 2.9 MB if full; the
-  DebugConsole buffer is always created at that size.
+  text element's default cap is `0xFFFF` characters, about 2.9 MB if full. The
+  DebugConsole uses that cap. It is a cap, not a preallocation.
 - **Hidden windows do free their surface** (`SetUIObject(0)` at `0x463764`), so
   hidden panels are ruled out as a footprint source.
 - **The EXE has no allocator of its own to tune.** `VirtualAlloc` is called once
@@ -299,7 +307,7 @@ Line numbers are those cited by the agents. Line citations generally drifted by
 - `get_block_offset` gives Δblock × **192**, not × 24 ✓ (`shr 0x15; and 0x7F8`,
   then × 24.0 at `0x799128`).
 - `side_cell_count` is a LOD value (poly size 1/2/4/8 by ring distance in
-  `LScape::get_block_orient` `0x504FB0`), not a constant 8.
+  `LScape::get_block_orient`, entry `0x504F90`), not a constant 8.
 - `UpdateObjectInternal` still runs particles and scripts for inactive objects.
 - The stationary-fall gate tests `IS_VIEWER_OI` (`0x50AC35`), not ethereal.
 - InterpolationManager's 7.5 is a fallback, not a cap.
@@ -321,7 +329,9 @@ Line numbers are those cited by the agents. Line citations generally drifted by
 - Line 95 calls `0x16D` "enlightenment", which clashes with doc 13's
   Enlightenment = `0x186`; the repo's protocol_enums names `0x16D`
   LumAugAllSkills.
-- Titles are 7 pairs plus **3** male-only.
+- Titles are 7 pairs plus **3** further functions, each called from both gender
+  branches of `GetTitle`, not "male-only". (Refined while the corrections were
+  applied.)
 
 **04-combat-magic**
 - The "Magi" string is actually "Magic" ✓; IDA split it.
@@ -434,7 +444,11 @@ Line numbers are those cited by the agents. Line citations generally drifted by
 - The 40,000 allegiance check runs before the increment, so the cap is 40,001.
 - The 11,127 denominator has one candidate rule: distinct PDB functions of
   ≥ 8 B whose body is unique in 2015. If that was the rule, changed functions
-  were excluded by construction, so "99.59%" meant nothing.
+  were excluded by construction, so "99.59%" meant nothing. **This did not
+  reproduce when the corrections were applied**: re-checking gave 11,252 with
+  objdump masking and 11,146 with relnorm, and the nearest was 11,124 at ≥ 12 B.
+  11,127 remains unexplained. CLAUDE.md records the candidate only as a
+  proposal that did not reproduce.
 
 **14-command-line-arguments**
 - The type code is a bitfield, not an enum: low nibble 1 = flag, 2 = value
@@ -535,8 +549,12 @@ so they have no row at all.
 - **Build diff:** the 46-function set ✓ (tool re-run: 46 of 20,271); every one
   of the 46 described changes is real; the three "no behavioural change"
   claims; the Enlightenment/PK/Overpower/Hear-PK-Deaths content claims; the
-  raised limits; and the command-ID shift itself (268 agree, 136 off by
-  exactly +3).
+  raised limits; and the command-ID shift itself. Two comparisons give two
+  different correct counts:
+  - 2013 client table vs 2015 client table: 271 unchanged and 136 shifted by
+    exactly +3, of 407 shared IDs.
+  - ACProtocol XML vs 2015 client: 268 agree and 136 off by +3, of 404 shared
+    names.
 - **Dispatch tables:** both re-derived from scratch with identical results.
 - **Crypto:** every formula and constant in doc 10.
 - **Memory patches:** every 15-byte patch byte and offset, and the
@@ -560,3 +578,27 @@ so they have no row at all.
 - Doc 01: the "never read" field negatives, at byte level.
 - The CLandCell Release-stub claim (doc 12) versus doc 11 §9's over-release
   lead; the two contradict each other and this was not resolved.
+
+## 8. Found while applying the corrections — not yet applied
+
+These came from the editors' binary re-checks. They are recorded here, not
+written into the documents.
+
+| Item | Evidence | Where it belongs |
+|---|---|---|
+| **The plugin interface has 18 inert slots, not 17.** `IssueChatBarCommand` (slot 4) is also an unconditional `E_FAIL`: `mov eax,0x80004005; pop ebp; ret 0xC`. Docs 00 and 08 now mention `GetIsOutdoors`, but neither asserts a total | `0x559B90` | 00 §7, 08 §6 |
+| **Possible hang in `DiskDev::CheckRoom`.** On a dat that cannot grow, it loops on `Try_Delete_Oldest` and ignores the return value. With the LRU dead, nothing is freed, so a full non-expandable dat (or a failed `ExpandFile`) would spin. Static analysis only | `0x670790`, loop `0x6707B3`–`0x6707D7` | 07 §9 |
+| **ACProtocol swaps the names of `0xAA` and `0xAC`.** `CM_Writing::Event_BookData` sends `0xAA` and `Event_BookAddPage` sends `0xAC` | `0x6A935A`, `0x6A928A` | reference README |
+| **`PortalDH` is allocated once** in `SharedNet::SharedNet`. Only `NetKeyExch` is per connection; doc 02 §2 says both are per connection | `0x545E80` | 02 §2 |
+| **Doc 02 §2 citations have drifted.** Decrypt is at acclient.c:372100, not 372062, and EncryptChecksum at 374455, not 374446 | — | 02 §2 |
+| **Only the `CM_*` senders call `IsEngine` first.** `ECM_Physics::SendNotice_BeingDeleted` does not; doc 05 §14 says every sender does | acclient.c:682291 | 05 §14 |
+| **`init_player` / `enter_world` run in `SmartBox::HandleCreateObject`** after `CreateObject` returns, not inside it | acclient.c:≈145962–145980 | 03 §1 |
+| **Doc 03's revision note** still gives "enlightenment" as an example inferred name | doc 03 line 14 | 03 |
+| **Doc 13 §4's "7,540 functions that match at a unique site"** re-measures as 9,799 at ≥ 32 B | — | 13 §4 |
+| **The call-edge figures differ by method.** The application re-check found 43,530 direct `E8` edges with 130 off-map, versus §3's 63,392 / 135. Doc 13 uses the re-check's figures. The conclusion (no hidden call-target change except Copy → Add) is the same | — | 13 §7 |
+| **`turbinecore.lib` is Turbine's own CORE layer**, but doc 08 §14 lists it as "Third-party" | PDB module paths | 08 §14 |
+| **`d:\ac2_sdk\` has no `.cpp` under it in the PDB**; it appears only in `.lib` paths | PDB | 08 §14 |
+| **Doc 08 §1 says WinMain calls `ParseCommandLine`**, but doc 14 §4 says that function has zero callers, and WinMain calls `ParseArgs` through the vtable | — | 08 §1 |
+| **Doc 08 §2's frame listing** still omits the `gmClient::UseTime` wrapper; only doc 00 was fixed | — | 08 §2 |
+| **The arity of type code `0x3A` (`migrationurl`) is not pinned down.** Its low nibble is `0xA`, which is none of 1/2/3 | — | 14 §4 |
+| **Doc 15's §3b heading says "statically linked"**, but its body describes a dynamic load | — | 15 §3b |

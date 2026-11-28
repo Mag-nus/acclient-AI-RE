@@ -65,8 +65,13 @@ order), sorting and selection spheres, placement frames, default IDs.
 declared 8×8 array** — the grid is inherited from `CLandBlockStruct`
 (acclient.h:31310) as a flat `CLandCell *lcell` (31325) plus a runtime
 `side_cell_count` (31316), indexed over `side_cell_count²`
-(acclient.c:306799–306808) and asserted equal to 8 (307495, 308183). The 8×8 is a
-runtime fact, not a type fact.
+(acclient.c:306799–306808) and tested against 8 (307495, 308183). The 8×8 is a
+runtime fact, not a type fact — and it holds only near the viewer.
+`side_cell_count` is a level-of-detail value, `8 / poly_size` in
+`CLandBlockStruct::generate` (acclient.c:354773), and `LScape::get_block_orient`
+(`0x504F90`) picks a poly size of 1, 2, 4 or 8 by ring distance from the centre
+block (≤ 1, 2, 3–4, ≥ 5), giving 8, 4, 2 or 1 cells per side. (Corrected
+2026-11-28: earlier text said it was asserted equal to 8.)
 
 Cell-ID encoding, `CLandCell::add_outside_cell` (acclient.c:354975, expression at
 354983/354986):
@@ -77,7 +82,10 @@ Cell-ID encoding, `CLandCell::add_outside_cell` (acclient.c:354975, expression a
 
 `LandDefs::gid_to_lcoord` (209521) treats a low word below `0x100` as outdoor
 (209529). `get_block_offset` (123110): same block gives zero, otherwise
-Δblock × 24.0 with z = 0 — which is why dungeon coordinates are block-local.
+Δblock × 192.0 with z = 0 — which is why dungeon coordinates are block-local.
+(Corrected 2026-11-28: earlier text said × 24.0. The code takes
+`(id >> 21) & 0x7F8`, i.e. block × 8 cells, before multiplying by the 24.0 at
+`0x799128`.)
 
 ### Object bookkeeping
 
@@ -113,9 +121,12 @@ constructor (310043) and cleared in exactly one place — `if (testMode != 0)` a
 implied a gameplay-visible mode; there isn't one.
 
 `ACTIVE_TS` matters more broadly than the cull: `UpdateObjectInternal` runs its
-entire body only for active objects (gate at 322758), and
-`UpdatePhysicsInternal` self-deactivates a stationary object with no
-`movement_manager` (317731–317735).
+movement and physics body only for active objects (gate at 322758, `jns` at
+`0x5156BF`), and `UpdatePhysicsInternal` self-deactivates a stationary object
+with no `movement_manager` (317731–317735). But `UpdateParticles` and
+`UpdateScripts` sit outside that gate (322887–322892), so objects culled beyond
+96 units still update particles and scripts every tick. (Corrected 2026-11-28:
+earlier text said the entire body was gated.)
 
 ### Time quantization
 
@@ -168,8 +179,9 @@ with nonzero velocity yaw-align to velocity (322806–322810).
 On success `cached_velocity = offset / quantum` (322816–322828) and
 `SetPositionInternal` commits; on failure the position is restored and
 `cached_velocity` zeroed (322833–322845). The frame then ticks DetectionManager,
-TargetManager, `MovementManager::UseTime`, `CPartArray::HandleMovement`,
-`PositionManager::UseTime`, particles, and scripts (322871–322890).
+TargetManager, `MovementManager::UseTime`, `CPartArray::HandleMovement` and
+`PositionManager::UseTime` (322871–322885), then — outside the `ACTIVE_TS` gate —
+particles and scripts (322887–322892).
 
 ### The impulse solver
 
@@ -301,7 +313,9 @@ The counter is broader than "OK_TS with unchanged position." The controlling
 `redoa` flag (312217–312221) is 0 in two cases: `ts == OK_TS(1)` with unchanged
 cell and frame, **or** `ts` in {2,3,4} (collision/adjusted/slid) whenever the
 last-known-contact-plane re-establish at 312235–312242 did not fire. The whole
-mechanism is gated on not-ethereal and `GRAVITY_PS` (312272–312275). Reset at
+mechanism is gated on `!(object_info.state & IS_VIEWER_OI)` and `GRAVITY_PS`
+(312272–312275; `test byte [esi+4], 4` at `0x50AC35`). (Corrected 2026-11-28:
+earlier text read the first test as not-ethereal.) Reset at
 312279; increments at 312312 (0→1), 312288 (1→2), 312293 (2→3).
 
 ### Per-cell dispatch
@@ -467,7 +481,9 @@ clamping speed to ±3.0 (343474–343480). So maximum sidestep is 1.25 × 3.0 = 
 `ON_WALKABLE_TS` **and** `forward_command == 0x41000003` (Ready) **and** no
 sidestep **and** no turn (343866–343871) — dead standing still. There is an
 earlier early-out at 343858 for forward commands `0x40000008` and
-`0x41000012`–`0x41000014`.
+`0x41000012`–`0x41000014`. In 11.6096, `charge_jump` (`0x528DD0`) also
+early-outs on `0x10000057` (Sanctuary); see the 2015 docs,
+`13-client-differences-2013-vs-2015.md` §5. (Added 2026-11-28.)
 
 `get_jump_v_z` (343343) defaults to 10 u/s. `get_leave_ground_velocity` (343806)
 sets `v = state_velocity` and `v.z = jump_v_z` in **local** space
@@ -500,9 +516,11 @@ On arrival with the sticky bit, `BeginNextNode` (345521) calls
 
 `adjust_offset` (388287) combines three:
 
-**InterpolationManager** (389178) moves at `min(2 × max speed,
-MAX_INTERPOLATED_VELOCITY = 7.5)` (multiply 389237; constant at
-acclient.c:41536), completing within 0.050000001 (389217/389258). Every 5 frames
+**InterpolationManager** (389178) moves at `2 × max speed` (multiply 389237),
+falling back to `MAX_INTERPOLATED_VELOCITY = 7.5` (constant at acclient.c:41536)
+only when that is below 0.0002, including when there is no motion interpreter
+(389239–389240; corrected 2026-11-28: earlier text gave 7.5 as a cap), completing
+within 0.050000001 (389217/389258). Every 5 frames
 (389244) it audits: under 30% of theoretical closing rate (389248) fails the node
 via `node_fail_counter` and `NodeCompleted(0)` (389272–389273), unless within 0.2
 units, which is `NodeCompleted(1)` (389270). Sticky objects bypass the audit.

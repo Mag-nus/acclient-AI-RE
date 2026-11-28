@@ -11,10 +11,12 @@ all of that difference is an artifact.
 
 ## 0. Verdict
 
-**Only 46 functions changed between the two builds — over 99.5% of the code is
-byte-for-byte identical.** (The exact percentage depends on how COMDAT-folded
+**Only 46 functions of 32 bytes or more changed between the two builds — over
+99.5% of the code is byte-for-byte identical.** (The exact percentage depends on how COMDAT-folded
 bodies are counted, 99.55%–99.77%; see §7. The 46-function set itself is exact
-and independently reproduced.)
+and independently reproduced.) (Corrected 2026-11-28: the count holds only at
+≥ 32 bytes, the size the comparison enumerates. Below that, 234 functions also
+changed — 117 pairs of inert per-`.obj` data-rate initializers; see §7.)
 
 Everything else follows from that number. The 2015 client is not a new client. It
 is the 2013 client with a small patch applied, and the patch is small enough to
@@ -28,7 +30,7 @@ new emote types, four new motion commands, and the UI, appraisal and
 serialisation changes needed to carry all of it. The second is **raised capacity
 limits**: friend and squelch lists 50 → 100, house guest table 64 → 128 buckets,
 a 256-character cap on outgoing chat, and an allegiance node count widened from
-signed 16-bit to unsigned 32-bit with a new 40,000-member ceiling.
+signed 16-bit to unsigned 32-bit with a new 40,001-member ceiling (§5).
 
 Three of the 46 carry no behavioural change at all — two are instruction
 scheduling and one is enum renumbering. They differ at byte level and nowhere
@@ -124,9 +126,12 @@ provenance signal in either file: a dated branch replaced by a named one.
 | `.reloc` | 357,206 | 357,376 | +170 |
 
 `.text` grew by under four kilobytes across two years. `.rsrc` is the same size
-and **differs in only 37 of 49,152 bytes** — that is the version string
-`11.4186` → `11.6096` and nothing else. No icons, dialogs, manifests or menus
-changed.
+and **differs in only 37 of 49,152 bytes** — the version number `11.4186` →
+`11.6096` in the fixed and string version info, the `Comments` build stamp
+(`compiled Thu Sep  5 20:17:33 2013` → `compiled Fri Jun 12 04:16:27 2015`), and
+12 bytes of resource data-entry addresses, because the section's RVA moved up by
+`0x1000`. (Corrected 2026-11-28: this previously said the version string and
+nothing else.) No icons, dialogs, manifests or menus changed.
 
 ### Imports
 
@@ -138,7 +143,7 @@ or dropped, and nothing was migrated to a different library.
 
 An independent check that needs no function matching at all: extract every
 word-like string from `.rdata` and `.data` in both images and diff the sets.
-Out of 4,545 ASCII strings, **16 were added and 3 removed.**
+Out of 4,545 ASCII strings, **17 were added and 2 removed.**
 
 | | String |
 |---|---|
@@ -157,6 +162,7 @@ Out of 4,545 ASCII strings, **16 were added and 3 removed.**
 | **added** | `CombatEat` |
 | **added** | `SkillHealOther` |
 | **added** | `StretchUI` |
+| **added** | `+%d/-%d` |
 | **added** | `d:\ac1_acxp\output\bin\GAME\WIN32\retail\acclient.pdb` |
 | **removed** | `SideBySideVitals` |
 | **removed** | `d:\ac1_sep13\output\bin\GAME\WIN32\retail\acclient.pdb` |
@@ -164,7 +170,7 @@ Out of 4,545 ASCII strings, **16 were added and 3 removed.**
 The wide-character set tells the same story: 860 strings, three real additions —
 `Enlightenment:`, `Overpower %`, `PK Dmg/Res` — and no real removals.
 
-Sixteen strings is the entire user-visible surface of two years of change. Four
+Seventeen strings is the entire user-visible surface of two years of change. Four
 of the additions are motion or emote names — `AI_TelegraphCast`, `CombatDrink`,
 `CombatEat`, `SkillHealOther` — and they are what the `Emote` and `EmoteSet`
 serialisation changes carry.
@@ -205,6 +211,11 @@ what licenses reusing the 2013 analysis.
 | Physics (`CPhysicsObj`, `CTransition`, `CSphere`, `CObjCell`, `CMotionTable`, …) | 354 | 3 — all three in `CMotionInterp`, on jump gating |
 | Network (`SharedNet`, `NetPacket`, `NetBlob`, `FlowQueue`, `Indicator`, dispatch) | 199 | 2 — `ClientFlowQueue` ctor and the message dispatcher |
 
+> **Correction (2026-11-28).** The *Functions* column could not be reproduced
+> under any single counting rule against the PDB — the rendering (265) and UI
+> framework (710) totals under none of the rules tried — so treat those totals as
+> approximate. The *Changed* column is consistent with the 46 listed in §5.
+
 Specific results worth calling out, each verified individually:
 
 - **Every algorithm in `10-crypto-obfuscation.md` is byte-identical.** ISAAC-32,
@@ -237,9 +248,11 @@ Specific results worth calling out, each verified individually:
 
 ## 4. Translating addresses between the builds
 
-There is **no single constant offset.** The shift grows monotonically through
-`.text` as the inserted code accumulates — from about `+0x360` at the start to
-`+0x1000` at the end — across 471 distinct step values. Measured on the 7,540
+There is **no single constant offset.** The shift varies through `.text` as the
+inserted code accumulates, and it is not monotonic: it starts at about `+0x360`,
+falls to `+0x1A0` and `+0xE0`, peaks at `+0x10B0` and ends at `+0xED0` (table
+below) — across 471 distinct step values. (Corrected 2026-11-28: this previously
+said the shift grows monotonically from `+0x360` to `+0x1000`.) Measured on the 7,540
 functions that match at a unique site, 98.4% of consecutive steps are
 non-decreasing.
 
@@ -271,13 +284,20 @@ arbitrarily — `APIManager::IAsheronsCallImpl::GetVendorID` moved from after
 **The reliable method is to match the function's bytes.** Take the 11.4186
 function, mask its relocated dwords and rel32 displacements using the relocation
 table and real instruction boundaries, and search the 11.6096 `.text` for the
-result. 87% of functions match at exactly one site; the rest are small bodies
-that the linker folded (`__insertion_sort`, thunks, one-line accessors), where
-several sites are genuinely interchangeable.
+result. Only about half of the functions of 32 bytes or more (48–49%) match at
+exactly one site; most of the rest are compiler-generated `$E` initializers and
+identical template instances whose bodies recur at several sites, which are
+genuinely interchangeable. (Corrected 2026-11-28: this previously said 87%, with
+the remainder small folded bodies.)
 
 An important side effect of code folding: two functions with different names can
-share one address. `DArray<portal_info>::grow` and `DArray<ObjectInfo>::grow`
-both resolve to `0x0051ABB0` in 11.6096.
+share one address. `SmartArray<CPluginPrototype *,1>::grow` and
+`SmartArray<CommandLineArg const *,1>::grow` share `0x00407C60` in 11.4186 and
+`0x00408220` in 11.6096. (Corrected 2026-11-28: the example given here before,
+`DArray<portal_info>::grow` and `DArray<ObjectInfo>::grow`, is two separate
+functions in both builds — `0x005A44A0`/`0x0051A040` in 11.4186,
+`0x005A55B0`/`0x0051ABB0` in 11.6096. Their normalised bodies are identical, so a
+content search matches each at both sites.)
 
 ---
 
@@ -346,6 +366,11 @@ The existing ratings (damage, damage reduction, crit, crit damage, crit resist,
 crit damage resist, healing boost, nether resist, life resist, Vitality) are
 unchanged in ID, order and format string.
 
+One PvP change is data-only and therefore invisible to the code diff (Added
+2026-11-28): `CombatSystem::ElementalModPKModifier`, a `double` at `0x00822C50`
+(2013) / `0x00823C60` (2015), went from **0.25 to 0.5**. It is the PvP elemental
+modifier that feeds the " vs. Players" line in caster appraisal.
+
 **All of these IDs are confirmed directly in the binaries**, not inferred from
 decompiler output — which matters, because IDA typed the property-ID parameter of
 `AppraisalProfile::Inq*` as `char` in the 2015 database and therefore prints only
@@ -370,7 +395,7 @@ Nothing was removed in any of them.
 
 | Function | Change |
 |---|---|
-| `UIQueueManager::ProcessNetBlobData` | Dispatches **164** server→client message IDs, up from 162. Added `0x317` and `0x318`; nothing removed. The top-level pivot moves from `cmp edx,0x276` to `cmp edx,0x27A` |
+| `UIQueueManager::ProcessNetBlobData` | Dispatches **170** server→client message IDs, up from 168. Added `0x317` and `0x318`; nothing removed. The top-level pivot moves from `cmp edx,0x276` to `cmp edx,0x27A` |
 
 Each new opcode carries a single string payload and is routed by a new 160-byte
 dispatcher — `0x006A56F0` → `Handle_Communication__TransientString`, and
@@ -380,8 +405,9 @@ display paths, not a new message format.
 
 Confirmed directly in the binaries: the instruction `cmp eax,0x317` occurs
 **exactly once** in 11.6096 and **zero times** in 11.4186, and likewise for
-`0x318`. The two dispatchers are also the only functions in this comparison known
-to exist in 11.6096 with no 11.4186 counterpart at all.
+`0x318`. The two dispatchers have no 11.4186 counterpart at all. (Corrected
+2026-11-28: they are not the only such functions — at least six more are new in
+11.6096; see §7.)
 
 **Neither opcode appears in the community protocol reference.** Its `GameEvent`
 enum tops out at `0x315` (`Social_SendClientContractTracker`), with `0x312`
@@ -439,7 +465,7 @@ wrongly: **the slash-command table did not change.**
 `ClientCommunicationSystem::InitializeCommands` registers exactly the same 116
 commands in the same order bound to the same handler and help pairs in both
 builds, and `StartupTurbineChatSystem` registers the same 15 Turbine-chat
-commands. `HandleFailureEvent` has exactly the same 339 case labels with the
+commands. `HandleFailureEvent` has exactly the same 344 case labels with the
 same message strings and the same output routing. All three byte-differ only
 because they are almost entirely string and function-pointer immediates, every
 one of which moved.
@@ -456,7 +482,7 @@ motion or emote names (`AI_TelegraphCast`, `CombatDrink`, `CombatEat`,
 `CMotionInterp::charge_jump` change which motion states permit a jump. The
 comparison sets, read directly out of both binaries:
 
-| Allowed motion IDs | 11.4186 | 11.6096 |
+| Motion IDs that refuse a jump (return `0x48`) | 11.4186 | 11.6096 |
 |---|---|---|
 | exact | `0x40000008` | `0x40000008` |
 | range | `0x40000016`–`0x40000018` | same |
@@ -466,6 +492,10 @@ comparison sets, read directly out of both binaries:
 | range | `0x10000128`–`0x10000131` | **`0x1000012B`–`0x10000134`** |
 | exact | — | **`0x10000057` (new)** |
 | exact | — | **`0x1000019B` (new)** |
+
+(Corrected 2026-11-28: the header previously read "Allowed motion IDs". It was
+inverted — for these IDs `motion_allows_jump` returns `0x48`, refusing the jump;
+every other motion returns 0.)
 
 **That shifted range is the most informative single fact in the comparison.** The
 window did not widen or narrow — it moved by exactly three, which is what happens
@@ -488,8 +518,11 @@ whole story:
 Three commands inserted at ordinal `0x10F` pushed everything after them along.
 Of the 407 commands present in both builds, **271 kept their ID and 136 shifted
 by exactly +3** — nothing shifted by any other amount. The boundary is ordinal
-`0x10F`, and it spans *both* namespaces: the lowest shifted command is
-`NextMonster` at `0x0900010F`, not something in the `0x10xxxxxx` motion range.
+`0x10F`, and it spans six high bytes, not two namespaces: `0x09` (32 shifted),
+`0x10` (70), `0x13` (11), `0x40` (4), `0x43` (17) and `0x80` (2). The lowest
+shifted command is `NextMonster` at `0x0900010F`, not something in the
+`0x10xxxxxx` motion range. (Corrected 2026-11-28: this previously said the shift
+spans both the action and motion namespaces.)
 
 `StretchUI` at `0x09000161` is precisely `SideBySideVitals`'s old `0x0900015E`
 plus the same +3, confirming that the slot was repurposed rather than a new one
@@ -506,9 +539,17 @@ wrong by three on the 2015 client.
 
 > **This is the one constant in the whole comparison that silently changed
 > meaning rather than simply being added.** Any tool that hardcodes a command ID
-> with ordinal `0x10F` or higher — in either the `0x09xxxxxx` action namespace or
-> the `0x10xxxxxx` motion namespace — will be wrong by three against the 2015
-> client.
+> with ordinal `0x10F` or higher — whatever its high byte; `0x09`, `0x10`, `0x13`,
+> `0x40`, `0x43` and `0x80` all have shifted members — will be wrong by three
+> against the 2015 client.
+
+The shift also reaches the wire (Added 2026-11-28). `RawMotionState::UnPack`,
+`InterpretedMotionState::UnPack` and `MovementManager::unpack_movement` decode
+each 16-bit wire value through a `command_ids` table (`0x007C73E8` / `0x007C7D38`
+in 2013, `0x007C8190` / `0x007C8AF0` in 2015), and from index `0x10F` up the two
+builds decode to different commands — `0x10F` is `NextMonster` in 2013 and
+`SkillHealOther` in 2015. That makes the renumbering a protocol change, not only
+a constant change.
 
 `CMotionInterp` was recompiled against the new values, which accounts for the
 shifted range above. Its two *semantic* additions are that jumping is now also
@@ -531,7 +572,7 @@ Separate from the content patch, several hard-coded limits were raised.
 | `ClientCommunicationSystem::IsMessageSafe` | New 256-character outgoing message cap (§ above) |
 | `HAR::HAR` | House access-rights guest hash table initial bucket count **64 → 128**. The only change in the function |
 | `AllegianceHierarchy::UnPack` | The packed node count is the low 16 bits of the header dword. The loop that consumes it changed from **signed 16-bit** (`cmp WORD PTR [esp+0x14],bp` / `jle`) to **unsigned 32-bit** (`test eax,eax` / `jbe`). Previously a hierarchy with 32,768–65,535 nodes was read as a negative count and silently unpacked as **zero** nodes; it now unpacks correctly |
-| `AllegianceHierarchy::Add` | The validity chain was factored into a new helper that adds one condition: `m_total <= 40000` (`0x9C40`). Adding beyond **40,000 members** now fails. This is why the count needed to become unsigned |
+| `AllegianceHierarchy::Add` | The validity chain was factored into a new helper (`0x005B7F80`; `Add` itself is at `0x005B7FD0`) that adds one condition: `m_total <= 40000` (`0x9C40`). The check runs before the increment, so the cap is **40,001 members**. (Corrected 2026-11-28: this previously said adding beyond 40,000 members fails.) This is why the count needed to become unsigned |
 | `ClientFlowQueue::ClientFlowQueue` | `CurLocalInterval_.FlowLevel_` initialised **10 → 1**; everything else in the constructor is unchanged |
 
 ### The rest
@@ -576,8 +617,9 @@ added in 2015 (§5). No existing property changed ID or meaning.
 
 **`01-physics.md` and `05-ui.md` — command IDs at ordinal `0x10F` or above
 shifted by +3.** Three commands were inserted at that ordinal, so **136 of the
-407 shared command IDs name a different command in 11.6096**, across both the
-`0x09xxxxxx` action namespace and the `0x10xxxxxx` motion namespace. The lowest
+407 shared command IDs name a different command in 11.6096**, across six high
+bytes (`0x09`, `0x10`, `0x13`, `0x40`, `0x43`, `0x80`), not just the `0x09xxxxxx`
+action and `0x10xxxxxx` motion namespaces (corrected 2026-11-28). The lowest
 affected is `NextMonster` (`0x0900010F` → `0x09000112`). This is the only
 constant in the whole comparison that silently changed meaning rather than being
 added; check it against any tool or keybinding table that hardcodes command IDs.
@@ -597,7 +639,15 @@ code and needs no qualification at all.
 Function inventory comes from the 11.4186 PDB: 16,232 global and 23,716 static
 function symbols with exact virtual address, byte length and owning `.obj`.
 Functions shorter than 32 bytes were excluded because they fold too aggressively
-to identify reliably; they account for roughly 3.5 KB of `.text` between them.
+to identify reliably; they account for roughly 340 KB of `.text` between them
+(17,260 distinct procs). (Corrected 2026-11-28: previously "roughly 3.5 KB".)
+
+That exclusion hides real changes (Added 2026-11-28): 234 functions under 32
+bytes differ between the builds. They are 117 pairs of per-`.obj` initializers
+setting `LOWEST_DATA_RATE` `0x400` → `0xFD0` and `HIGHEST_DATA_RATE` `0x7FFF` →
+`0x80000` (e.g. 2013 `0x006C2C70` vs 2015 `0x006C3B40`), and the 10-entry
+data-rate ladder table changed as well. All of it is inert in the client, which
+never reads these globals; server-side use is unverified.
 
 > **The 46 changed functions are verified; the denominator they are quoted
 > against is not.** A later re-derivation reproduced the changed set exactly —
@@ -635,9 +685,25 @@ land exactly where the mapping predicts. The residual 3.1% is dominated by the
 the mapping is ambiguous by construction — so 3.1% is an upper bound on genuine
 callee changes, not a measurement of them.
 
+A later check closed that bound (Added 2026-11-28): of 43,530 direct call edges
+from functions of ≥ 32 bytes mapped `exact` or `verified` in
+`symbol_transplant_11.6096.tsv`, 130 land somewhere other than predicted, and
+every one is a COMDAT fold or a mapping mislabel except `AllegianceHierarchy::Copy`
+→ `Add`, whose callee is itself one of the 46. No change hides in call targets
+alone.
+
 **Only 2013-side functions were enumerated.** A function that exists only in
 11.6096 cannot appear in this comparison. Two such functions are known from the
-opcode analysis (`0x006A56F0` and `0x006A5790`, 160 bytes each). Together with
-the growth in the 46 changed functions these account for a few hundred bytes of
-the 3,856-byte `.text` increase; the remainder is unattributed and could include
-further new functions that no 11.4186 code path calls.
+opcode analysis (`0x006A56F0` and `0x006A5790`, 160 bytes each), and at least six
+more were found later (Added 2026-11-28): the Hear PK Deaths accessor pair
+(`0x005D4740`/`0x005D4750`), the spew-box colour setter `0x00466D20` called from
+`gmSpewBoxUI::Update`, the `AllegianceHierarchy::Add` validity helper
+`0x005B7F80`, and the string-ID initializers for
+`ID_CharacterInfo_Enlightenment_Tiers` and `ENLIGHTENMENT`
+(`0x006F2BF0`/`0x006F2E30`). Of the eight, six have no matching body in 11.4186,
+and the two initializers hash strings that 11.4186 lacks. With them the `.text` growth is
+fully attributed: the stretches of code holding the 46 changed and these eight
+new functions grew by exactly 3,856 bytes, and COMDAT reordering everywhere else
+nets to zero. (Corrected 2026-11-28: this previously said the two dispatchers
+and the 46 accounted for a few hundred bytes and the remainder was
+unattributed.)

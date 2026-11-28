@@ -59,6 +59,18 @@ depth, triple buffering, vsync, and antialiasing. `RenderDeviceCaps`
 (acclient.h:38892) records `bCanDoSinglePassDetailing`, point sprites, DXT
 support, and occlusion queries.
 
+(Added 2026-11-28.) The window style is chosen in `Device::Init`, at `0x43B9C7`
+(`f6 da 1b d2 81 e2 00 00 ca 80 81 c2 00 00 00 82`; 11.6096 `0x43BC07`):
+`0x02CA0000` (caption, system menu, minimise box) when the windowed byte is set,
+`WS_POPUP | WS_CLIPCHILDREN` otherwise. The frame padding and centring that
+follow test that same byte (`0x43B9FB`), not the style, so a patch that only
+swaps the style still pads the window as if it were framed. And
+`Device::ChangePresentation` re-applies its own style with
+`SetWindowLongA(GWL_STYLE)` at `0x43A333` (11.6096 `0x43A573`) on every call,
+from `Render::UpdateFromPreferences`, `Device::AllowFullScreenMode` and
+`Device::ForceDisplayResolution`. A borderless patch at the `Device::Init` site
+alone is therefore undone by the first presentation change.
+
 ---
 
 ## 2. There are two renderers in this binary
@@ -263,7 +275,10 @@ CGfxObjs are compiled once into a `MeshBuffer` (acclient.h:31949) by
 `D3DXCreateMeshFVF` (acclient.c:456079) to build a real **`ID3DXMesh`** with
 per-surface attribute ranges, optional baked static lighting, and an
 `isStippledOrAlphaedMask`. `RenderMeshSubset` (acclient.c:454633) draws through
-`ID3DXMesh::DrawSubset`.
+`ID3DXMesh::DrawSubset`. (Added 2026-11-28.) The mesh is created
+`D3DXMESH_MANAGED` (`0x220`, or `0x18220` with software processing, at
+`0x59E32F`), so the D3D9 runtime keeps a system-memory copy of every vertex and
+index buffer on top of the CGfxObj's own CPU arrays.
 
 So the pipeline is a **hybrid**: indexed D3DX meshes for objects and env cells,
 `DrawPrimitiveUP` for terrain and portal polygons, and pooled dynamic streams for
@@ -517,6 +532,11 @@ and then generalising — a textbook absence-of-evidence error.
 (acclient.c:366008) applies the user texture-scale shift with a minimum size of 8
 (`ImgTex::min_tex_size`, acclient.c:45327) and uses
 `D3DXFilterTexture(v24, 0, -1, 0x70005)` for mips (acclient.c:366160).
+(Added 2026-11-28.) The texture built there — the system-memory shadow described
+below — gets at most four mip levels, and only for DXT formats (pixel-format
+flag 4, set only for the DXT FourCCs); every other format gets one level
+(`0x53EEA2`–`0x53EEF8`), and its device copy asks for `D3DUSAGE_AUTOGENMIPMAP`
+when the card supports it (`0x53E652`–`0x53E676`).
 
 The clothing and appearance palette system runs through `ImgTex::Combine` /
 `CreateCombinedTexture` (acclient.c:367576): an 8-bit indexed source plus a
@@ -526,8 +546,28 @@ ARGB, producing a distinct cached texture keyed by the 64-bit `m_TextureCode` in
 
 Eviction: `SceneTool::PurgeOldGraphicsResources` (acclient.c:123099–123103)
 purges `GraphicsResource`s older than 120 s, every 5 s, when
-`IsAvailableVideoMemoryLow` (acclient.c:457974) — which returns true unless total
-VRAM ≥ `0xC00000` **and** free ≥ `0x1800000` **and** free < total/4.
+`IsAvailableVideoMemoryLow` (acclient.c:457974) — which returns true unless the
+baseline ≥ `0xC00000` **and** free ≥ `0x1800000` **and** free ≥ baseline/4. The
+baseline is not total VRAM but `GetAvailableTextureMem` sampled when the device
+is created or reset (`+0x814`, stored at `0x5A2A48` in `Startup` and `0x5A27CE`
+in `ResetDevice`). (Corrected 2026-11-28: the last test was inverted —
+`shr edx,2; cmp; sbb` at `0x5A048C` reports low when free < baseline/4 — and the
+baseline was described as total VRAM.)
+
+(Added 2026-11-28.) Two more paths reclaim graphics memory:
+`GraphicsResource::DiscardResourceBytes` (`0x447270`), an LRU purge of
+thrashable resources run on `D3DERR_OUTOFVIDEOMEMORY`, and
+`GraphicsResource::PurgeResources` (`0x446BD0`), run on device reset, which
+ignores the thrashable flag. All three free VRAM only: every texture keeps a
+permanent system-memory shadow at `ImgTex+0x80`. `CreateD3DTexture`
+creates it with `RenderTexture::Create2D` flag 2 (`push 2` at `0x53EF12`), which
+selects `D3DPOOL_SYSTEMMEM`, and marks it not thrashable. The device copy is
+`D3DPOOL_DEFAULT`, there is no `MANAGED` texture path, and
+`ImgTex::PurgeResource` (`0x53E550`) releases `+0x78` and `+0x7C` but never the
+shadow. The byte counters do not show this: `g_nTotalTextureRemoteBytes`
+(`0x8F888C`) is only ever adjusted, never read, and it includes the shadows,
+while the ProfilerUI memory fields at `0x8F1400`–`0x8F1438` are only ever read,
+so they always show 0.
 
 **`DrawPrimitiveUP` is the primary path, not a fallback.**
 `s_bAllowDrawPrimitiveUP` **defaults to true** (acclient.c:45784) and
@@ -561,7 +601,10 @@ acclient.c:457137 and a hard `v0 >= 8` cutoff in
 ### Graphics settings
 
 Five presets in `Render::SetOverallGraphicsQuality` (acclient.c:378743),
-reversed by `DetermineOverallGraphicsQuality` (acclient.c:378810):
+reversed by `DetermineOverallGraphicsQuality` (acclient.c:378810) for presets 1
+and 2 only: its jump table (`0x54B208`) sends 3–5 straight to `inc eax; inc ecx`,
+so settings matching those presets come back as 0. (Corrected 2026-11-28: this
+was described as reversing all five.)
 
 | Setting | Preset values (low → high) |
 |---|---|
@@ -577,6 +620,12 @@ reversed by `DetermineOverallGraphicsQuality` (acclient.c:378810):
 `ImgTex::fLandTextureScale` / `fClipmapTextureScale` / `fRGBATextureScale` /
 `fIndexedTextureScale` mip shifts, then triggers `FlushGraphicsResources`,
 gamma, aspect ratio, or `Device::ChangePresentation` as needed.
+(Added 2026-11-28.) The environment shift is `EnvironmentTextureDetail − 1`, and
+`CreateD3DTexture` applies it before the system-memory shadow is created
+(`0x53EE22`–`0x53EE4E`, floored at `min_tex_size` = 8), so each step cuts both
+the shadow and the VRAM copy about 4× — the most direct RAM lever among these
+settings. Landscape textures shift by `ImageShift` `{0,1,2,4,8}` indexed by
+`LandscapeTextureDetail − 1`.
 
 Registry and preference keys:
 `Render.{AspectRatio, AutomaticDegrades, BuildingDetailTextures,

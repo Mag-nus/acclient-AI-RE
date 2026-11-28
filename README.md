@@ -57,26 +57,40 @@ which ties the subsystem reports together.
 | `../2015-10 11.6096/docs/13-client-differences-2013-vs-2015.md` | what changed between the builds |
 | `../2015-10 11.6096/docs/14-command-line-arguments.md` | all 16 command-line arguments |
 | `../2015-10 11.6096/docs/15-graphics-and-media-stack.md` | Direct3D 9, DirectSound, DirectInput, D3DX, Intel JPEG |
+| `VERIFICATION-2026-11-28.md` | the second, independent verification pass: every correction, with what was and was not re-checked |
 
 ### Headline findings
 
 - **The two builds are over 99.5% identical.** Once relocations are accounted
-  for, only **46 functions changed**, and all 46 are enumerated. Cryptography,
-  the DAT format, rendering, the UI framework and object maintenance have
-  **zero** changed functions.
+  for, only **46 functions of 32 bytes or more changed**, and all 46 are
+  enumerated. Below that size, 117 pairs of per-object initializers also changed
+  (network data-rate constants), and a handful of functions are new.
+  Cryptography, the DAT format, rendering, the UI framework and object
+  maintenance have **zero** changed functions.
 - **Four memory leaks**, ranked with per-event costs. The dominant one —
   `Palette::makeModifiedPalette` over-referencing every manufactured palette by
-  one, stranding 8,264 bytes per object created — was reported publicly by
-  someone else; it is independently verified here, and the obvious six-byte fix
-  turns out to be **unsafe** because it exposes a latent double-free in
-  `releasePalette`. The safe patch is fifteen bytes at three sites.
+  one, stranding 8,264 bytes per object appearance applied — was reported
+  publicly by someone else. It is independently verified here.
+  - **The obvious six-byte fix is unsafe.** The leak currently masks a double
+    free in `releasePalette`. Remove the leak and that double free runs on
+    ordinary object teardown, because each palettized surface's reference is
+    released last, through `releasePalette`.
+  - The safe patch is fifteen bytes at three sites.
+- **The client never gives system RAM back.** Every texture keeps a permanent
+  system-memory copy, and DAT freelists retain fully loaded objects. So texture
+  detail, draw distance and freelist sizes are the footprint levers, beyond
+  the palette fix.
 - **The 2015 changes are one content patch**: an Enlightenment progression stat,
   PK-damage and Overpower ratings, a "Hear PK Deaths" chat filter, two new
   network opcodes, six emote types and four motion commands — plus a set of
   raised capacity limits.
 - **Command IDs at ordinal `0x10F` and above shifted by +3** between the builds.
-  This is the only constant that silently changed meaning rather than being
-  added, and it breaks tools built against pre-2015 references.
+  This breaks tools built against pre-2015 references. The client decodes
+  motion commands from the wire through the same tables, so it also changes
+  what wire ordinals mean. Two data constants also changed silently: the
+  PvP elemental modifier doubled from 0.25 to 0.5, and the network data-rate
+  limits were raised. (Corrected 2026-11-28: the shift was previously described
+  as the only constant that changed meaning.)
 
 ---
 
@@ -118,6 +132,20 @@ claim, three type declarations that existed only inside string literals, and a
 binary-diff figure that moved from 40.2% to 0.41% across five successive
 methods. Each was caught by re-checking against the binary. Assume there are
 more that were not caught.
+
+**A second, independent pass (2026-11-28) found more.** About 1,650 claims were
+re-checked against the binaries, and roughly 85–90% stood as written. The
+substantive errors include:
+
+- an argument that the six-byte palette patch was safe on the hot path;
+- a recommended single-instance patch that would leave every extra client stuck
+  on a message box;
+- an externally reported leak recorded as confirmed that is not a leak;
+- the claim that DAT freelists hold empty shells;
+- several counts done as text matches.
+
+All are corrected in place and marked "(Corrected 2026-11-28)". The record is in
+`VERIFICATION-2026-11-28.md`.
 
 **How to treat it.** The addresses, byte patterns and disassembly excerpts are
 mechanically derived and are the strongest material here. Prose interpretation —

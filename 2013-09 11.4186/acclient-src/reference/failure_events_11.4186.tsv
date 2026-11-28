@@ -4,7 +4,7 @@ error_hex	error_dec	WeenieError	WeenieErrorWithString	handler_va	message
 0x1E	30		IsTooBusyToAcceptGifts	0x00572AF9	 is too busy to accept gifts right now.\n
 0x20	32	IllegalInventoryTransaction		0x00571AEF	You must control both objects!
 0x23	35	MotionFailure		0x00571B18	Unable to move to object!
-0x24	36	YouCantJumpWhileInTheAir		0x00571D94	
+0x24	36	YouCantJumpWhileInTheAir		0x00571D94	You can't jump while in the air
 0x26	38	ThatIsNotAValidCommand		0x00571C6B	That is not a valid command.
 0x28	40	Frozen		0x00571BB5	The item is under someone else's control!
 0x29	41	Stuck		0x00571BDE	You cannot pick that up!
@@ -17,8 +17,8 @@ error_hex	error_dec	WeenieError	WeenieErrorWithString	handler_va	message
 0x3A	58	Dead		0x00571A94	You can't do that... you're dead!
 0x3D	61	YouChargedTooFar		0x00571B5A	You charged too far!
 0x3E	62	YouAreTooTiredToDoThat		0x00571C39	You are too tired to do that!
-0x48	72	YouCantJumpFromThisPosition		0x00571D66	
-0x49	73	CantJumpLoadedDown		0x00571D7D	
+0x48	72	YouCantJumpFromThisPosition		0x00571D66	You can't jump from this position
+0x49	73	CantJumpLoadedDown		0x00571D7D	You're too loaded down to jump
 0x4A	74	YouKilledYourself		0x00571D34	Ack! You killed yourself!\n
 0x4D	77	InvalidPkStatus		0x00571CD8	Invalid PK status!
 0x4E	78		YouFailToAffect_YouCannotAffectAnyone	0x00571D01	You fail to affect %s because you cannot affect anyone!\n
@@ -132,12 +132,12 @@ error_hex	error_dec	WeenieError	WeenieErrorWithString	handler_va	message
 0x4B5	1205	AllegianceInfoEmptyName		0x0057321E	You must specify a character to query.
 0x4B6	1206	AllegianceInfoSelf		0x00573250	Please use the allegiance panel to view your own information.
 0x4B7	1207	AllegianceInfoTooRecent		0x00573282	You have used that command too recently.
-0x4B8	1208	AbuseNoSuchCharacter		0x005733AE	You do not own that salvage tool!\n
-0x4B9	1209	AbuseReportedSelf		0x005733AE	You do not own that salvage tool!\n
-0x4BA	1210	AbuseComplaintHandled		0x005733AE	You do not own that salvage tool!\n
+0x4B8	1208	AbuseNoSuchCharacter		0x005733AE	
+0x4B9	1209	AbuseReportedSelf		0x005733AE	
+0x4BA	1210	AbuseComplaintHandled		0x005733AE	
 0x4BD	1213	YouDoNotOwnThatSalvageTool		0x005733BC	You do not own that salvage tool!\n
 0x4BE	1214	YouDoNotOwnThatItem		0x005733EE	You do not own that item!\n
-0x4BF	1215		The_WasNotSuitableForSalvaging	0x005734A4	item
+0x4BF	1215		The_WasNotSuitableForSalvaging	0x005734A4	The %s was not suitable for salvaging.
 0x4C0	1216		The_ContainseTheWrongMaterial	0x00573506	The %s contains the wrong material.
 0x4C1	1217	MaterialCannotBeCreated		0x00573420	The material cannot be created.\n
 0x4C2	1218	ItemsAttemptingToSalvageIsInvalid		0x00573452	The list of items you are attempting to salvage is invalid.\n
@@ -191,7 +191,7 @@ error_hex	error_dec	WeenieError	WeenieErrorWithString	handler_va	message
 0x4F5	1269		FailsToAffectYou_YouCannotBeHarmed	0x0057466E	%s fails to affect you because you cannot be harmed!\n
 0x4F6	1270		FailsToAffectYou_TheyAreNotPK	0x0057468F	%s fails to affect you because %s is not a player killer!\n
 0x4F7	1271		FailsToAffectYou_YouAreNotPK	0x005746A6	 fails to affect you because you are not a player killer!\n
-0x4F8	1272		FailsToAffectYou_NotSamePKType	0x0057470C	!\n
+0x4F8	1272		FailsToAffectYou_NotSamePKType	0x0057470C	%s fails to affect you because you are not the same sort of player killer as %s!\n
 0x4F9	1273		FailsToAffectYouAcrossHouseBoundary	0x005747BC	 fails to affect you across a house boundary!\n
 0x4FA	1274		IsAnInvalidTarget	0x00573B38	 is an invalid target.\n
 0x4FB	1275		YouAreInvalidTargetForSpellOf_	0x00573B7C	You are an invalid target for the spell of %s.\n
@@ -222,7 +222,7 @@ error_hex	error_dec	WeenieError	WeenieErrorWithString	handler_va	message
 0x515	1301		NoLongerMaxNumberOf_Hooked	0x00574DFF	You no longer have the maximum number of %s hooked.  You may hook additional %s.\n
 0x516	1302	YouAreNotPermittedToUseThatHook		0x00574E23	You are not permitted to use that hook.\n
 0x517	1303		IsNotCloseEnoughToYourLevel	0x005749B6	 is not close enough to your level.\n
-0x518	1304		LockedFellowshipCannotRecruit_	0x00574BC2	This fellowship is locked; 
+0x518	1304		LockedFellowshipCannotRecruit_	0x00574BC2	This fellowship is locked; %s cannot be recruited into the fellowship.\n
 0x519	1305	LockedFellowshipCannotRecruitYou		0x00574C14	The fellowship is locked, you were not added to the fellowship.\n
 0x51A	1306	ActivationNotAllowedNotOwner		0x00573C26	Only the original owner may use that item's magic.
 0x51B	1307		YouHaveEnteredThe_Channel	0x005743C7	You have entered the %s channel.\n
@@ -248,7 +248,7 @@ error_hex	error_dec	WeenieError	WeenieErrorWithString	handler_va	message
 0x530	1328		IsAlreadyBeingSnoopedOn	0x0057395F	%s is already being snooped on, only one person may snoop on another at a time.\n
 0x531	1329		IsInLimbo	0x00573973	%s is in limbo and cannot receive your message.\n
 0x532	1330	YouMustWaitToPurchaseHouse		0x00574F14	You must wait 30 days after purchasing a house before you may purchase another with any character on the same account. This applies to all housing except apartments.\n
-0x533	1331		YouHaveBeenBootedFromAllegianceChat	0x00573F8B	"You have been booted from your allegiance chat room. Use ""@allegiance chat on"" to rejoin. (%s).\n"
+0x533	1331		YouHaveBeenBootedFromAllegianceChat	0x00573F8B	You have been booted from your allegiance chat room. Use "@allegiance chat on" to rejoin. (%s).\n
 0x534	1332		HasBeenBootedFromAllegianceChat	0x00573F9F	%s has been booted from the allegiance chat room.\n
 0x535	1333	YouDoNotHaveAuthorityInAllegiance		0x005740B9	You do not have the authority within your allegiance to do that.\n
 0x536	1334		AccountOf_IsAlreadyBannedFromAllegiance	0x005740EB	The account of %s is already banned from the allegiance.\n
@@ -289,7 +289,7 @@ error_hex	error_dec	WeenieError	WeenieErrorWithString	handler_va	message
 0x55B	1371		YouSuccededAcquiringAugmentation	0x00575036	Congratulations! You have succeeded in acquiring the %s augmentation.\n
 0x55C	1372		YouSucceededRecoveringXPFromSkill_AugmentationNotUntrainable	0x00574F46	Although your augmentation will not allow you to untrain your %s skill, you have succeeded in recovering all the experience you had invested in it.\n
 0x55D	1373	ExitTrainingAcademyToUseCommand		0x00573CBC	You must exit the Training Academy before that command will be available to you.\n
-0x55E	1374		AFK	0x00574449	You cannot modify your player killer status while you are recovering from a PK death.\n
+0x55E	1374		AFK	0x00574449	
 0x55F	1375	OnlyPKsMayUseCommand		0x00574810	Only Player Killer characters may use this command!\n
 0x560	1376	OnlyPKLiteMayUseCommand		0x00574842	Only Player Killer Lite characters may use this command!\n
 0x561	1377	MaxFriendsExceeded		0x0057436D	You may only have a maximum of 50 friends at once. If you wish to add more friends, you must first remove some.

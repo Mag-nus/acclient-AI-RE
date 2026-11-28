@@ -32,9 +32,12 @@ exact:
   client-to-server and server-to-client enums, which independently confirms that
   Turbine Chat is tunnelled over the game link rather than using a separate
   service.
-- `Command` values matched the client's ordinals exactly once the `0x09000000`
-  namespace prefix is removed — `NextMonster` `0x10F`, `SideBySideVitals`
-  `0x15E`.
+- `Command` values matched the client's ordinals exactly once the high
+  (namespace) byte is masked off — `NextMonster` `0x10F`, `SideBySideVitals`
+  `0x15E`. The match is on the low 24 bits. The client's IDs carry several
+  different high bytes (`0x09`, `0x10`, `0x13`, `0x40`, `0x43`, `0x80`, …), not
+  only `0x09`. (Corrected 2026-11-28: this previously said "the `0x09000000`
+  prefix".)
 
 Everything else — roughly 5,030 values — is **unverified** against this binary.
 
@@ -57,8 +60,24 @@ agrees exactly.
 | `hex` | 75 | contains `A`–`F`, or both readings coincide |
 | `hex (mask attr)` | 22 | marked `mask="true"` in the source |
 | `dec` | 13 | ≥20 values, none containing `A`–`F` — statistically conclusive |
-| `hex (power-of-two)` | 6 | every value a power of two, i.e. a bitmask |
+| `hex (power-of-two)` | 5 | every value a power of two, i.e. a bitmask |
 | `dec (unverified)` | 8 | too small to decide; **treat with suspicion** |
+| `mixed (binary-checked)` | 1 | `ChessMoveResult` only (see below) |
+
+**`ChessMoveResult` was misclassified and has been corrected (2026-11-28).** It
+was filed under `hex (power-of-two)`, but 13 of its 16 values are not powers of
+two. The enum mixes both notations:
+
+- **The negatives are decimal digits behind an `0x-` prefix.** The source's
+  `0x-100` … `0x-110` mean −100 … −110. The TSV had stored them as −256 … −272.
+- **`0x400` and `0x800` are genuine hex.**
+
+The corrected values match the binary and the PDB enum (`acclient.h:6643`,
+`BadMoveDirection = 0xFFFFFF9C` … `BadMoveCantCastleAfterMoving = 0xFFFFFF92`).
+The chess code returns `mov eax,0xFFFFFF9C`… in
+`CChessLogic::TestCanGetThere`, `HandleCastling` and `Move`, and never anything
+in −256…−272. The PDB also has `BadMoveInvalidBoardState` = −111, which the
+source does not list.
 
 The eight undecidable ones are `ArmorType`, `EnchantmentMask`, `EndTradeReason`,
 `FragmentGroup`, `NetAuthType`, `RadarColor`, `WeaponType` and
@@ -110,6 +129,16 @@ XML tops out at `0x315`. The 2015 client dispatches **`0x317` and `0x318`**, eac
 routed by a new 160-byte handler into the existing transient-string and pop-up-string
 paths.
 
+### `GameAction` — one wrong opcode, one missing
+
+The client's 157 outbound senders were enumerated exhaustively from the binary
+(2026-11-28). 155 match the XML by value and by name. The two exceptions:
+
+| | XML | Binary (both builds) |
+|---|---|---|
+| `Character_RemovePlayerPermission` | `0x220` | **`0x21A`**: `CM_Character::Event_RemovePlayerPermission` stores `0x21A` at 11.4186 `0x6A2D39` / 11.6096 `0x6A3B59`. Nothing in the client sends `0x220` |
+| `TurnTo` | absent | `0xF649` |
+
 ### `PropertyInt` — no disagreement found
 
 Notably, this one *is* current: it carries `PKDamageRating` (381),
@@ -128,11 +157,52 @@ server-facing enums are up to date and the client-facing ones are frozen at the
 ### Coverage limits
 
 This comparison is only as complete as what the binary makes extractable.
-`Command` is exhaustive because of the static table; `EmoteType`, `EmoteCategory`
-and `GameEvent` are bounds and spot checks. `WeenieError`, `GameAction`,
-`S2CMessage` and the rest of `PropertyInt` would require decoding jump tables in
-`HandleFailureEvent` and `ProcessNetBlobData`, which has not been done — absence
-of a reported disagreement there is **not** evidence of agreement.
+
+**Exhaustive:**
+- `Command`, because of the static table.
+- `GameAction`, because all 157 senders were enumerated.
+- `WeenieError` / `WeenieErrorWithString` and the server-to-client
+  `GameEvent` / `S2CMessage` opcodes, because the jump tables in
+  `HandleFailureEvent` and `ProcessNetBlobData` have since been fully decoded
+  (see below). Every dispatched code maps to a named entry.
+
+**Bounds checks only:** `EmoteType` and `EmoteCategory`.
+
+**Not covered:** the rest of `PropertyInt`. Absence of a reported disagreement
+there is **not** evidence of agreement. (Updated 2026-11-28: this paragraph
+previously said the jump tables had not been decoded.)
+
+## Decoded dispatch tables
+
+Two further files in this folder are derived **from the binary**, not from the
+XML.
+
+**`failure_events_11.4186.tsv`** has 344 rows. It covers every case of
+`ClientCommunicationSystem::HandleFailureEvent` (`0x00571990`), with the ACProtocol
+name and the handler VA.
+- The `message` column is the text the client shows.
+- `%s` marks text taken from the event payload.
+- An **empty** cell means there is no fixed text: the handler shows only the
+  payload, or calls something else and shows nothing.
+- `0x24`, `0x48` and `0x49` show strings built by static initialisers, not
+  literals. Their text was recovered from the initialisers (e.g. `0x7095AF` →
+  `0x870888`).
+- Corrected 2026-11-28:
+  - `0x4B8`–`0x4BA` and `0x55E` carried a neighbouring handler's message. The
+    generator had taken the next string `push` past the handler's `jmp`.
+  - `0x4BF`, `0x4F8` and `0x518` carried only a fragment of a composed message.
+  - `0x533` had CSV quoting.
+
+**`s2c_dispatch_11.4186.tsv`** has 168 rows. It covers every message ID
+dispatched by `UIQueueManager::ProcessNetBlobData` (`0x0055B000`). 11.6096
+dispatches the same 168 plus `0x317` and `0x318`.
+- **The `handler_fn` column is the first function the handler block calls, not
+  necessarily the handler itself.** Several rows show a lookup such as
+  `GetWeenieObject` or a string constructor.
+- COMDAT-folded aliases are not flagged: `0x1AC`/`0x1AD` show
+  `HandleKillerNotificationEvent` where the folded alias
+  `HandleVictimNotificationEvent` is the one that applies.
+- Use `handler_va` as the authority.
 
 ## Regenerating
 

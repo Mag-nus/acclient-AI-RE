@@ -174,8 +174,8 @@ DB_TYPE constants at 39276–39325. The registration table is built by
 | `0x02000000`–`0x0200FFFF` | 7 | Setup |
 | `0x03000000`–`0x0300FFFF` | 8 | Animation |
 | `0x04000000`–`0x0400FFFF` | 10 | Palette |
-| `0x05000000`–`0x05FFFFFF` | 11 | SurfaceTexture |
-| `0x06000000`–`0x07FFFFFF` | 12 | RenderSurface / ImgTex |
+| `0x05000000`–`0x05FFFFFF` | 11 | SurfaceTexture (`ImgTex`) |
+| `0x06000000`–`0x07FFFFFF` | 12 | RenderSurface |
 | `0x08000000`–`0x0800FFFF` | 13 | Surface |
 | `0x09000000`–`0x0900FFFF` | 14 | MotionTable |
 | `0x0A000000`–`0x0A00FFFF` | 15 | Wave |
@@ -205,6 +205,10 @@ DB_TYPE constants at 39276–39325. The registration table is built by
 
 Note the many `…00FFFF` upper bounds: the first pass listed several of these as
 `…FFFFFF`, which is wrong.
+
+(Corrected 2026-11-28: `ImgTex` was listed under type 12. `ImgTex::GetDBOType`
+returns 11 (`b8 0b 00 00 00 c3` at `0x526880`); `RenderSurface::GetDBOType`
+returns 12 (`0x6B0A90`).)
 
 **The table above is not exhaustive.** Six further client-visible ranges are
 registered and were omitted by earlier drafts: `0x15……` → 30 RenderTexture,
@@ -345,8 +349,10 @@ tokens — `'Core'` = `2 − (v < 2)`, `'DObj'` = the record version straight fr
 by `VersionHandle`).
 
 A `Serialize` body then asks `Archive::GetVersionByToken` (acclient.c:69987)
-which fields exist — for instance RenderMaterial gates on `'RMVT'`
-(acclient.c:129851) and UI code on `'UIL '` (691996, 692624).
+which fields exist — for instance `RenderMesh::Serialize` gates on `'RMVT'`
+(acclient.c:129851, `push 0x524D5654` at `0x445690`, the only one in `.text`)
+and UI code on `'UIL '` (691996, 692624). (Corrected 2026-11-28: the `'RMVT'`
+gate was attributed to RenderMaterial.)
 `SerializeFromCachePack` refuses outright if `m_iVersion == 0`.
 
 ---
@@ -378,11 +384,15 @@ push to the reply queue, `WaitForSignal(INFINITE)`.
 
 `WorkerExecuteRequest` (acclient.c:653985) dispatches **three** ops, not one.
 It makes three *virtual* calls — `Op==0 → vfptr[3].Release`, `Op==1 →
-vfptr[4].AddRef`, `Op==2 → vfptr[4].QueryInterface` — so the mapping to
-get / purge / save is an **inference from vtable-slot order**, consistent with
-the function ordering `WorkerExecuteGetRequest` 654034,
-`WorkerExecutePurgeRequest` **654047**, `WorkerExecuteSaveRequest` 654057, and
-with CLCache's op-3 override. And
+vfptr[4].AddRef`, `Op==2 → vfptr[4].QueryInterface` in the decompilation, which
+are tail-jumps through vtable offsets `+0x5C`, `+0x64` and `+0x60`
+(`0x677550`). Resolved in the `ThreadedCache` vtable that holds
+`WorkerExecuteRequest` itself (`0x7FE0B0`, slot `+0x58`), they give get / purge /
+save directly: `+0x5C` `WorkerExecuteGetRequest` 654034, `+0x64`
+`WorkerExecutePurgeRequest` **654047**, `+0x60` `WorkerExecuteSaveRequest`
+654057. (Corrected 2026-11-28: this mapping was presented as an inference from
+vtable-slot order. The mapping was right, but the slots are not in op order.)
+And
 `CLCache::WorkerExecuteRequest` (290564) adds op 3, BeginDDD (290913). So while
 object *construction* never happens off-thread, **saving does** — the first pass
 understated this.
@@ -433,6 +443,17 @@ Freelist budgets, all verified:
 | Animation | 20 / 80 | 92250–92251 |
 | Palette | 60 / 100 | 92304–92305 |
 
+(Added 2026-11-28.) A freelisted object keeps its payload. `DBOCache::FreeObject`
+(`0x416700`) makes one virtual call, slot `+0x2C`, before listing the object,
+and for `CGfxObj`, `ImgTex`, `CSurface`, `Palette`, `CSetup` and `RenderSurface`
+that slot is the shared stub `0x415200` (`mov al,1; ret`). So the lists hold
+whole objects — vertex, polygon and BSP data, and their references to surfaces,
+textures and palettes — and at steady state each holds about its ideal size.
+Further budgets (ideal / max): ImgTex 100 / 400, RenderSurface 100 / 400,
+Surface 50 / 200, Wave 3 / 15, SoundTable 2 / 6 (acclient.c:92331–92332,
+92388–92389, 92415–92416, 92469–92470, 93004–93005). Across all 65
+registrations the ideals sum to 1,304 objects and the maxima to 3,956.
+
 **The recycle path is dead code in this build.** `GetFreeObj` (83108) has a
 **three-way** condition at 83115–83117: `m_bRecycle`, `m_nFree > m_nIdealSize`,
 and `FreelistRemoveOldest() != 0`. `m_bRecycle` is assigned **0 at all 65
@@ -448,6 +469,12 @@ Writable cell dats additionally keep an **on-disk LRU**: `LRU_List`
 (acclient.h:28702) and `LRUB_Mem_t` (acclient.h:**28788**), with
 `BTree::Restamp_Entry` (648508) called from `LoadDataEx` (647459) and
 `Try_Delete_Oldest` called from `CheckRoom` (**647197**).
+
+> **Correction (2026-11-28).** The on-disk LRU is dead in this build.
+> `DiskController::InitFile` writes `use_lru_fm = 0` (`0x6714A0`, and again at
+> `0x671576`; 11.6096 `0x672440`), and both `Restamp_Entry` (`0x671F00`) and
+> `Try_Delete_Oldest` (`0x673BD0`) test that byte first and do nothing when it
+> is clear. The structures exist, but no entry is ever restamped or evicted.
 
 ---
 
@@ -475,7 +502,8 @@ out-of-order `DDD_DataMessage`s cannot downgrade a record.
 Space is made by `DiskController::CheckRoom` (body **647183**): needed blocks
 plus **51 slack** (`size_l / (iBlockSize_ − 4) + 51` at 647189), then either
 `ExpandFile(0x100000)` — 1 MiB at a time, 647195 — if expandable, or
-`BTree::Try_Delete_Oldest` (647197) if not.
+`BTree::Try_Delete_Oldest` (647197) if not. (Corrected 2026-11-28: with the LRU
+disabled, that second arm frees nothing; see §8.)
 
 `CLBlockAllocator::Store_Data` (650531) consumes the free chain and only commits
 `firstFree_` / `iFreeBlocks_` (plus a 0x50-byte header rewrite at offset 320)

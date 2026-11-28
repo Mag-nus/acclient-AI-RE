@@ -57,11 +57,13 @@ keep running every frame; they are silent only because buffer creation fails.
 `SoundManager` is a namespace of statics, not an instantiated class.
 
 Init is called from **`Client::InitUI`** (acclient.c:77544), before
-`SmartBox::Init`. `SoundManager::ShutDown` (acclient.c:383205) exists but is
-**never called** from anywhere in either decompilation — teardown happens only at
-process exit.
+`SmartBox::Init`. `SoundManager::ShutDown` (acclient.c:383205) **is called**:
+`SoundManager::Cleanup` (`0x5503E0`) is a single `jmp` to it, and
+`Client::Cleanup` tail-jumps to `Cleanup` at `0x41160E`. (Corrected 2026-11-28:
+this said `ShutDown` was never called and teardown happened only at process
+exit.)
 
-There is likewise **no per-frame `SoundManager::UseTime`**. The only periodic
+There is **no per-frame `SoundManager::UseTime`**. The only periodic
 audio work in the client is `Ambient::UseTime`, driven from `SmartBox::UseTime`
 (acclient.c:146291).
 
@@ -72,8 +74,11 @@ audio work in the client is `Ambient::UseTime`, driven from `SmartBox::UseTime`
 
 `SoundManager::PlaySoundInternal(SoundBufRef*, pan, attenuation)`
 (acclient.c:383004) round-robins from `curr_playing_buffer_`, taking the first
-slot that is empty, has priority 0, or whose `IDirectSoundBuffer::GetStatus` no
-longer reports `DSBSTATUS_PLAYING`.
+slot that is empty, whose `SoundBuf` has no DirectSound buffer, or whose
+`IDirectSoundBuffer::GetStatus` no longer reports `DSBSTATUS_PLAYING`.
+(Corrected 2026-11-28: the middle test was read as "priority 0". The decompiler
+mistyped the slot's `SoundBuf*` as the slot, so `[edi+4]` at `0x54FF29` is
+`SoundBuf::m_pBuf`, not `priority`.)
 
 If all 16 are live it makes a second pass for a slot whose stored priority is
 **lower than the new sound's**, stops and deletes that voice, and reuses the
@@ -186,8 +191,10 @@ plus `num_stdatas_` and `SoundData data_[]`. `SoundData` (acclient.h:31197) is
 acclient.c:385195, 385164); if the node has N variants, pick one with
 `Random::RollDice(0,1)` scaled to `N−1`. That is the randomized-variant
 mechanism. The chosen entry's `probability_` is then rolled against
-`SoundManager::PlayProbability` (`rand() * 2^-15 < p`, acclient.c:383121), so a
-sound can legitimately not play at all.
+`SoundManager::PlayProbability` (`rand() / 32767 < p`, acclient.c:383121), so a
+sound can legitimately not play at all — and since the test is strict, even
+p = 1.0 fails one roll in 32,768. (Corrected 2026-11-28: the multiplier at
+`0x7CAF50` is 1/32767, not 2^-15.)
 
 This is worth stating more strongly than "bias". `Random::RollDice` (105532) is
 `rand() * (hi − lo) + lo`, and `Random::rand()` (105458) is an L'Ecuyer combined
@@ -286,6 +293,15 @@ The set is rebuilt on cell change in `CellManager::ChangePosition`
 (acclient.c:146646): `InitSounds` → `add_ambient_sounds` → `UpdatePlayQueue` →
 `ReleaseSoundTables`, the last dropping STables whose `play_count == 0`
 (acclient.c:146461).
+
+(Added 2026-11-28.) Not every loaded table reaches that release.
+`CRegionDesc::GetSTBDesc` (`0x4FEAB0`) runs `InitSoundTable` for every cell that
+`CLandBlock::add_ambient_sounds` visits, *before* `Ambient::AddSound`
+(`0x551610`) applies the `ambient_sounds_enabled` and 120 m checks — so tables
+load even with ambient sound disabled. `ReleaseSoundTables` walks only sounds
+that passed those checks, and `~AmbientSTBDesc` (`0x5511C0`) never releases its
+table, so the others stay resident. The total is bounded by the region's
+ambient descriptors.
 
 `Ambient::UseTime` (acclient.c:384507) pops the queue whenever
 `key < Timer::cur_time` and calls `Ambient::Play` (acclient.c:384452), which asks
@@ -397,8 +413,9 @@ Two routes, both through `PlaySoundFromCenter` (pan 0, distance 0):
    in `gmSmartBoxUI::BeginTeleportAnimation` and `UseTime` (acclient.c:261845,
    262562), and the admin `/environs` sound bank in
    `CPlayerSystem::Handle_Admin__Environs` (function 396298, calls spanning
-   **396439–396539**) — a bank of 22 sounds including Roar, Bell, Chant,
-   DarkWhispers, Drums, and Thunder.
+   **396439–396539**) — a bank of 21 sounds (`0x76`–`0x8A`; options 101–114
+   and 117–123) including Roar, Bell, Chant, DarkWhispers, Drums, and Thunder.
+   (Corrected 2026-11-28: this said 22.)
 
 ---
 
@@ -423,6 +440,21 @@ Interface volume slider is a no-op. Only its matching
 **The three "Disabled" booleans gate whole categories rather than muting.** They
 are checked at the entry points (`PlaySoundA`, `PlayAmbientSound*`,
 `PlaySoundFromCenter`), so a disabled category never reaches the mixer at all.
+
+(Added 2026-11-28.) Turning sound off therefore saves no memory. The enabled
+flags are read only on the play and ambient-scheduling paths; `CreateSound`
+(`0x550BF0`) → `SoundBufRef` → `SoundBuf::SoundBuf` → `SoundBuf::Create` checks
+none of them, and `SoundManager::Init` always runs, so every wave of every
+loaded STable is decoded into a static DirectSound buffer whenever DirectSound
+initialised. An **untested** lever is to make `SoundSetup` return 0 at once:
+`51 56 57` → `33 C0 C3` at VA `0x552E70` / file `0x152E70` (11.4186) or VA
+`0x553A90` / file `0x153A90` (11.6096). That leaves `pDirSound` NULL, so
+`SoundBuf::SoundBuf` skips `Create` and no wave is loaded
+(`0x552D27`–`0x552D30`). It has not been run. One known side effect:
+`SoundManager::Init` calls `srand(time(NULL))` only after the sound check
+succeeds (`0x550657` `call 0x552E10`, `jne`, then `time`/`srand` at
+`0x550666`–`0x550675`). With the patch, the CRT `rand()` stays unseeded, so every
+patched client gets the same sequence. (Added 2026-11-28.)
 
 Constants: `SoundManager::VOL_MIN = −50` dB (acclient.c:45626),
 `VOL_MIN_DIST_SQ = 25.0` (acclient.c:793567),

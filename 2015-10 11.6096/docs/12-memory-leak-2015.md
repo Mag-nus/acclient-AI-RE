@@ -28,7 +28,7 @@ it stops growing once the distinct set has been seen.
 
 | # | Defect | Per event | Trigger | Bounded | Est. cost |
 |---|---|---|---|---|---|
-| 1 | **`Palette::makeModifiedPalette` over-references** (§0b) | **8,264 B** — 72 B object + 8,192 B ARGB buffer | Every *modified* palette manufactured: one per subpalette entry per object created, via `ACCObjectMaint::CreateObject` → `CPartArray::SetPalette` | **No** — `operator new` per call, never cache-registered | **~19 MB/hr** at the measured 40/min; the dominant leak by an order of magnitude |
+| 1 | **`Palette::makeModifiedPalette` over-references** (§0b) | **8,264 B** — 72 B object + 8,192 B ARGB buffer | Every *modified* palette manufactured: one per `CPartArray::SetPalette` call per base palette (`Palette::Modify` folds the whole subpalette list into one palette), i.e. per object appearance applied — on creation via `ACCObjectMaint::CreateObject`, and again on every `0xF625` ObjDescEvent. A single whole-palette subpalette instead returns a cached `DBObj::Get` palette (11.4186 `0x0053E40D`) and does not leak. (Corrected 2026-11-28: previously "one per subpalette entry".) | **No** — `operator new` per call, never cache-registered | **~19.8 MB/hr** at the externally measured 40/min (8,264 B × 2,400/hr; the rate is the published report's, not measured here); the dominant leak by an order of magnitude |
 | 2 | `null_weenie_object_table` never reaped (§2) | ~336 B weenie + 128 B `ACWTimeStamper` + ~8 KB `IconData` if an icon was drawn | Server message naming an object the client has not yet materialized — inventory opcodes, so loot-correlated | No | Low MB/hr; also costs a `SendForceObjdesc` every 20 s per entry, forever |
 | 3 | `IconData` stranded by `DestroyObjects` (§3) | ~8 KB per object known — two `Graphic`s + two 32×32 `RenderSurface`s — plus 128 B | **Relog only**: logout to character select and back without quitting | No, accumulates per cycle | Several MB per relog on a busy scene; zero otherwise |
 | 4 | `GenerateSurfaceFromFrontBuffer` abandons a surface | ~8.3 MB at 1920×1080 (full front buffer, `D3DPOOL_SYSTEMMEM`) + 0x130 B wrapper | Screenshot taken while the device is lost (alt-tab, resolution change) | No, but needs a rare trigger | ~0 in normal play; hundreds of MB if provoked |
@@ -41,8 +41,8 @@ Two entries that are **not** leaks but belong on the same page:
 
 | Item | Why it matters |
 |---|---|
-| **`Palette::releasePalette` double-frees** (§0b) | Calls the deleting destructor twice where `DBObj::Release` calls it once. Unreachable on the dominant object-teardown path (which frees through `DBObj::Release`, once) but latent on the appearance-reset and character-generation paths. **Patch all three sites** to close the hazard |
-| System RAM is structurally unreclaimable (§4) | `m_bIsThrashable` defaults false and both purge paths require it, so nothing the client does returns system memory. Converts every leak above from transient to permanent |
+| **`Palette::releasePalette` double-frees** (§0b) | Calls the deleting destructor twice where `DBObj::Release` calls it once. Masked today only because leak #1 keeps every palette's count above zero. **Once the increments are removed it runs on the hot path** — ordinary object teardown, every ObjDescEvent, and PalShift cleanup — because each palettized surface's reference is the last one released and it goes through `releasePalette`. **The six-byte patch alone is unsafe; apply all three sites.** (Corrected 2026-11-28: this row previously called the double free unreachable on the teardown path.) |
+| System RAM is structurally unreclaimable (§4) | `m_bIsThrashable` defaults false and both periodic purge paths require it. The device-reset path `GraphicsResource::PurgeResources` (`0x446BD0` in 11.4186) and the out-of-video-memory path `DiscardResourceBytes` (`0x447270` in 11.4186) also exist, but like the others they release only the D3D-side payload. Nothing the client does returns system memory, which converts every leak above from transient to permanent |
 
 Latent, no reachable trigger today: `RenderSurface::Create`,
 `RenderSurfaceD3D::CreateD3DSurface`, `RenderTextureD3D::CreateD3DTexture`,
@@ -127,8 +127,10 @@ Both factory overloads then do this immediately after construction:
 53e43c: inc  DWORD PTR [esi+0x24]  ; <-- refcount becomes 2
 ```
 
-`Palette::releasePalette` (`0x0053ED10` in 11.6096) decrements **once** and frees
-only at zero:
+`Palette::releasePalette` (`0x0053ED10` in 11.6096; the listing below is the
+11.4186 copy at `0x0053DFB0`, and the two are byte-identical) decrements **once**
+and frees only at zero. The `DBObj::DBObj` and overload listings above are also
+11.4186 bytes:
 
 ```asm
 53e007: dec  DWORD PTR [esi+0x24]
@@ -142,33 +144,41 @@ So a palette born at 2 is released to 1 and **never destroyed**.
 
 The critical question is whether some caller releases twice, in which case
 removing the increment would cause a premature free. It does not. There are
-exactly three creation sites in the image, and each pairs with exactly one
-release:
+exactly three creation sites in the image. Every reference taken on a
+manufactured palette has a matching release, so with the increment removed each
+count reaches exactly zero:
 
-| Creates | Releases |
+| Creates / takes a reference | Released by |
 |---|---|
-| `CPartArray::SetPalette` → overload B, stores one pointer in `m_pals[i]` | `CPartArray::DestroyPals` → one `releasePalette` per slot, then nulls it |
-| `ClientCharGenState::ClientCharGenState` → overload A | `~ClientCharGenState` → one `releasePalette` |
+| `CPartArray::SetPalette` (11.6096 `0x00519940`) → overload B, one palette per base palette ID, stored in `m_pals[i]` | `CPartArray::DestroyPals` (`0x00518D40`) → one `releasePalette` per slot, then nulls it |
+| … then `CPhysicsPart::UsePalette` (`0x0050E9A0`) on **every** part using that base ID: `shiftPal` takes one `copyRef` (`0x0050EA1B`) | `~CPhysicsPart` (`0x0050ED40`) → `DBObj::Release` via vtable `+0x14` at `0x0050ED50` (single delete) |
+| … and, inside the same call, `CSurface::UsePalette` → `CSurface::SetPalette` on each of the part's copied surfaces: one `copyRef` per textured surface (`0x00536BFF`), stored at `surf+0x70` | `CPhysicsPart::RestoreSurfaces` (`0x0050E200`) → `releaseCustomSurface` → surface destructor → `CSurface::Destroy` → **`releasePalette`** at `0x00536F4D` |
+| `ClientCharGenState::ClientCharGenState` → overload A | `~ClientCharGenState` (`0x00564700`) → one `releasePalette` |
+| `PalShift::MakeNewSurface` (`0x00500EA0`) → factory reference, plus the surface's own `copyRef` via `CSurface::UsePalette` | `PalShift::CleanupSurface` (`0x005004C0`) → one explicit `releasePalette(surf+0x70)` *and* `releaseCustomSurface` → `CSurface::Destroy` → a second `releasePalette` |
 
-The `ClientCharGenState` row is the airtight case: one create, one release, so
-the constructor leaves the count at 2 and the destructor drops it to 1 —
-removing the increment restores an exact 1:1 balance and the palette is freed.
-`CPartArray::SetPalette` behaves the same on its teardown path.
+Every copied textured surface qualifies. The copy constructor (`0x00536E40`)
+turns handler 1 into 4, and `DBObj::DBObj` zeroes `+0x20`. `CSurface::UsePalette`
+(`0x00536C60`) requires `+0x20 == 0` and handler 4 or 2.
 
-Two paths *do* take a second reference through `Palette::copyRef` — the earlier
-draft's claim that "no site calls `copyRef` on a freshly manufactured palette"
-is wrong. `CPartArray::SetPalette` hands `m_pals[i]` to
-`CPhysicsPart::UsePalette` (`copyRef` at `0x0050DF4B`), and
-`PalShift::MakeNewSurface` hands its palette to `CSurface::UsePalette` →
-`CSurface::SetPalette` (`copyRef` at `0x00535EBF`). On the `CPartArray` path each
-`copyRef` is balanced by a `releasePalette` in the same function, so the count
-still nets out. The `PalShift` path does **not** balance: `MakeNewSurface`
-creates the palette into `edi`, lets `CSurface::UsePalette` take its own
-`copyRef`, and then discards `edi` at `0x0050038B` without releasing it;
-`PalShift::CleanupSurface` later releases only the `copyRef`'d reference
-(`surf+0x70`), never the factory one. **That palette leaks with or without the
-increment patch** — a separate, unfixed asymmetry, distinct from the
-over-reference this section is about.
+Unpatched, the factory's extra increment leaves every one of these palettes at 1
+after its last holder lets go, so it is never freed. With the increment removed,
+the count reaches exactly 0.
+
+> **Correction (2026-11-28).** Earlier versions said each creation site "pairs
+> with exactly one release", that the `CPartArray` path's `copyRef` is balanced
+> "in the same function", and that the `PalShift` palette "leaks with or without
+> the increment patch". The first two missed the per-surface references. The
+> third missed that `PalShift::CleanupSurface` releases `surf+0x70` explicitly
+> *and* again through `CSurface::Destroy` (11.4186 `0x004FFA40`:
+> `push [esi+0x70]; call releasePalette; push esi; call releaseCustomSurface`),
+> which balances the factory reference `MakeNewSurface` appears to drop at
+> 11.4186 `0x0050038B`. Unpatched that path goes 3 → 1 and leaks; with the
+> increment removed it goes 2 → 0. **The increment patch fixes the `PalShift`
+> path too.**
+>
+> The *safety* conclusion — no premature free once the increments are removed —
+> still holds. The new accounting does change which route takes the count to
+> zero; see the double-free discussion below.
 
 ### Cost, and why it dwarfs the other three
 
@@ -238,34 +248,57 @@ correctly:
 
 The failure path inside `makeModifiedPalette` itself also calls it exactly once.
 
-**On the dominant path the two bugs do not interact.** A manufactured palette has
-two distinct release routes, and only one of them double-frees.
-`Palette::releasePalette` (`0x0053ED10`) is the one shown above, with the doubled
-`call [reg+0x18]`. The other is `DBObj::Release` (vtable slot `+0x14`,
-`0x00415400`), which deletes exactly once; `~CPhysicsPart` (`0x0050E270`:
-`call [eax+0x14]`) releases through it.
+**Once the increments are removed, the double free is on the hot path.** A
+manufactured palette has two release routes. `Palette::releasePalette`
+(`0x0053ED10`) is the one shown above, with the doubled `call [reg+0x18]`.
+`DBObj::Release` (vtable slot `+0x14`, `0x00415400`) deletes exactly once. Which
+route takes the count to zero depends on which holder lets go last.
 
-On the object-teardown path — the hot one — the ordering keeps the double-free
-out of reach. `CPartArray::Destroy` (`0x005192A0`) calls `DestroyPals` **first**
-(→ `releasePalette`, refcount 2→1, returns at the `0x0053ED6A` `jne` without
-freeing) and `DestroyParts` **second** (→ `~CPhysicsPart` → `DBObj::Release`,
-1→0, a **single** delete). `CPartArray::SetSetupID` has the same ordering. So
-even under the published 6-byte patch — which removes the two `inc`s and leaves
-the doubled free in place — the hot path releases each palette to 1 through
-`releasePalette` and then frees it exactly once through `DBObj::Release`. That is
-why the 6-byte version is reported stable across 15 clients: the double-free is
-simply not on the path it exercises.
+On object teardown — the path that runs constantly — the last holder is a
+surface, and surfaces release through `releasePalette`. All addresses are
+11.6096:
 
-The double-free **is** reachable, but only on cold paths where the ordering
-inverts and `releasePalette` is the route that takes the count to zero:
-`CPartArray::DoObjDescChangesFromDefault` (`0x00519480`), which calls
-`RestorePalette` on every part first and only then `DestroyPals`, and
-`~ClientCharGenState`, which holds the sole reference at `this+0x25C` and releases
-it with a single `releasePalette` at `0x0056397B`. On those appearance-reset and
-character-generation paths a palette taken to zero by `releasePalette` is freed
-twice. The honest summary is therefore **stable in practice, latent hazard**: the
-6-byte patch is safe on the path that runs constantly and unsafe on paths that
-run rarely.
+1. `CPartArray::Destroy` (`0x00519DD0`) calls `DestroyPals` (→ `releasePalette`,
+   −1).
+2. It then calls `DestroyParts` (`0x00519450`), which runs `~CPhysicsPart`
+   (`0x0050ED40`) on each part.
+3. `~CPhysicsPart` drops `shiftPal` **first**, through `DBObj::Release` at
+   `0x0050ED50` (−1).
+4. It **then** calls `RestoreSurfaces` (`0x0050ED89` → `0x0050E200`), which
+   releases each copied surface. Each surface's destructor runs
+   `CSurface::Destroy`, which calls `releasePalette` at `0x00536F4D` (−1 per
+   surface).
+
+So when a part has any palettized surface — which is the normal case, since
+palette shifting exists to recolour textures — the final decrement executes
+`releasePalette`'s doubled delete at `0x0053ED72` / `0x0053ED7B`. The same holds
+on two other paths:
+
+- `CPartArray::DoObjDescChangesFromDefault` (`0x00519FB0`). It is not a cold
+  path: it runs on every server `0xF625` ObjDescEvent. The chain is
+  `SmartBox::UpdateVisualDesc` (`0x00451F80`) → `ClientObjMaintSystem` vtable
+  `+0x24` = `ACCObjectMaint::SetVisualDesc` → `CPhysicsObj::DoObjDescChangesFromDefault`
+  → `CPartArray::DoObjDescChangesFromDefault`.
+- `PalShift::CleanupSurface`, whose second release is `CSurface::Destroy`'s.
+
+`~ClientCharGenState` (`0x00564700`) holds the sole reference and releases it
+with a single `releasePalette`.
+
+None of these functions are among the 46 that changed between builds, so 11.4186
+behaves identically (`CPartArray::Destroy` `0x005192A0`, `~CPhysicsPart`
+`0x0050E270`, `CSurface::Destroy` → `releasePalette` at `0x0053620D`).
+
+Today, unpatched, none of this fires, because leak #1 keeps every count at 1 or
+more. The double free is masked by the leak and exposed by fixing it.
+
+> **Correction (2026-11-28).** The previous version of this section argued that
+> on the teardown path "`DestroyPals` takes the count 2→1 and `DBObj::Release`
+> takes it 1→0", so the six-byte patch was safe on the hot path. It also called
+> `DoObjDescChangesFromDefault` and `~ClientCharGenState` the only "cold paths"
+> that reach the double free. Both claims counted only `m_pals` and `shiftPal`
+> and missed the per-surface references, which are released *after* `shiftPal`.
+> Several addresses in that version (`0x005192A0`, `0x0050E270`, `0x00519480`,
+> `0x0056397B`) were 11.4186 values presented as 11.6096.
 
 ### The fix — patch both, not just the increment
 
@@ -283,18 +316,30 @@ than the first) is the right choice: the first still runs with a live vptr, and
 each call is stack-balanced by the callee's `ret 4`, so nine `0x90` bytes are
 stack-neutral.
 
-> **Why the 6-byte patch is reported stable — resolved.** The published patch
+> **Why the 6-byte patch is reported stable — unexplained.** The published patch
 > changes only the two `inc` sites and is reported to run stably across 15
-> clients with allocation reaching equilibrium. By the release-route analysis
-> above that is exactly what should happen, not a mystery: on the object-teardown
-> path the palette is released to 1 through `releasePalette` and then freed once
-> through `DBObj::Release`, so the doubled free is never the call that reaches
-> zero. The double-free is a **latent hazard** confined to the appearance-reset
-> and character-generation paths, not a hot-path certainty. The second call is
-> still unambiguously present, still not the pattern used anywhere else in this
-> codebase, and NOPing it costs nothing and closes the hazard. **Apply all three
-> sites** — now for the right reason: eliminating a latent double-free, not
-> preventing a certain one.
+> clients, with allocation reaching equilibrium. By the analysis above it should
+> execute the doubled delete on most palette releases: at the published rate,
+> about 40 per minute per client. Static analysis cannot explain why that has not
+> been observed to crash.
+>
+> The second call reads the vptr from freed memory and then frees the same
+> pointer again. One hypothesis, **not verified**: the heap leaves the freed
+> block's first dword intact, and the second `HeapFree` is detected and ignored
+> because this legacy 32-bit executable does not opt into terminate-on-corruption.
+> If that is wrong, or another thread reuses the block in between, the result is
+> heap corruption.
+>
+> **Apply all three sites.** The third site is not an optional tidy-up. (This
+> blockquote previously said the stability was "resolved" by a release-route
+> ordering argument; that argument is retracted above.)
+>
+> The 15-byte patch was re-verified on 2026-11-28:
+> - the original bytes match at all six sites;
+> - no branch target in either build lands inside a patched range;
+> - the change is stack-neutral, because both callees `ret 4`;
+> - every reference holder — `m_pals`, `shiftPal`, each surface, Morph's palettes,
+>   PalShift, CharGen — still reaches exactly zero, with no premature free.
 
 **The defect is present in the 2013 client too.** Both overloads compare
 byte-identical between the builds under relocation-exact normalisation, so this
@@ -442,6 +487,12 @@ greater than 1) finds **exactly three increment sites in each build**: the two
 legitimately takes a reference. Every direct store of a value above 1 lands on an
 unrelated `+0x24` field in a non-`DBObj` class. Every *decrement* site — four of
 them — destroys at exactly zero, with no early return before the decrement.
+(Scope note, 2026-11-28: the scan did not cover the load/increment/store form.
+That is how `DBObj::AddRef` itself increments (11.4186 `0x00415148`:
+`mov eax,[esi+0x24]; inc eax; mov [esi+0x24],eax`), and `Palette::copyRef`
+reaches it through vtable `+0x10`. Those are the ordinary reference takes
+accounted for in the table above. The "three bare `inc` sites" count itself is
+correct.)
 
 **The set of classes that could have the bug is closed and was enumerated.**
 `DBObj::DBObj` is never inlined, so every `DBObj`-derived object is built through
@@ -468,7 +519,12 @@ that returns an over-referenced object.**
 The cache core is clean too — `AddObj`, `RemoveObj`, `DestroyObj`, `FreeObject`,
 `FreelistAdd`/`Remove`/`RemoveOldest`, `GetFreeObj`, `Release`, `GetIfInMemory`,
 `GetIfUsing` and both `AsyncCache` blocking-get paths all balance, and no eviction
-path drops an object without decrementing.
+path drops an object without decrementing. Balanced is not the same as
+releasing memory, though. `DBOCache::FreeObject` calls only vtable `+0x2C`
+before freelisting, and for CGfxObj, ImgTex, CSurface, Palette, CSetup and
+RenderSurface that slot is the stub `mov al,1; ret` at 11.4186 `0x00415200`. So
+freelisted objects keep their full loaded payload. See doc 07 and the CLAUDE.md
+footprint section. (Added 2026-11-28.)
 
 One apparent anomaly is worth recording so nobody "fixes" it: **`CLandCell`
 overrides `Release` with a no-op stub** (`mov eax,1; ret`), the only one of the 67
@@ -540,11 +596,13 @@ today. Worth remembering before adding a caller.
 
 ---
 
-## 0c. Two externally-reported leaks — one confirmed, one not
+## 0c. Two externally-reported leaks — neither is a leak
 
 Both were reported against 11.6096 and checked against both images; the full
 derivation is in the 11.4186 report **§4b**. Summarised here because the reported
-addresses are this build's.
+addresses are this build's. (Corrected 2026-11-28: this section previously
+confirmed leak 6. Re-examination shows its pool is bounded and its patch frees
+nothing. Leak 5's verdict stands, but two of the reasons given for it were wrong.)
 
 **Leak 5 — `RenderSurface` / `RenderTexture` inherit a do-nothing
 `PurgeResource`: NOT CONFIRMED.** Every component is real. The base
@@ -553,24 +611,58 @@ implementation at `0x004154A0` is `mov al,1; ret`; it occupies vtable slot 2
 with `call [edx+0x8]`; on a success return the loop sets the flag at `[esi+0x8]`
 and its own head then skips that resource forever; and the base vtables
 `0x0079A67C` / `0x0079C198` do carry the stub while six sibling classes override.
-But neither named class reaches that path. `RenderTexture`'s constructor has a
-single caller — `RenderTextureD3D`'s — which overwrites the `GraphicsResource`
-sub-object vtable at `+0x30` with the overriding one, so **no leaf
-`RenderTexture` is ever built**. And `m_bIsThrashable`, which the loop tests
-*before* the dispatch, is zero from the constructor and is never set on a leaf
-`RenderSurface`. **Do not repoint these vtable slots on the strength of this
-report** — see §4b for the full argument and for what the reported +250/hr growth
-might otherwise be.
+But the periodic path never purges them: `m_bIsThrashable`, which
+`PurgeOldResources` tests *before* the dispatch, is zero from the constructor and
+is never set on a leaf `RenderSurface`.
 
-**Leak 6 — the inventory icon pool is trimmed only while its panel is visible.**
-`UIElement_ItemList::ItemList_Flush` (`0x004E49F0`) clears each
-`UIElement_UIItem` (1,736 bytes, vtable `0x007C0498`) and sets it to the WAITING
-state `0x1000001C`, but never calls `InternalDeleteItem` (`0x004E41C0`) — by
-design, the array is a recycle pool. The only trim,
-`UIElement_ItemList::UpdateEmptySlots` (`0x004E4390`), returns immediately unless
-`UIElement::IsVisible` (`0x004603A0`) is true, so a closed panel never drains and
-each container opened grows the pool. Two-site patch: six `90`s at `0x004E439D`
-and six at `0x004E43C0`.
+> **Correction (2026-11-28).** Two supporting claims made here were wrong.
+>
+> 1. **Leaf `RenderSurface`s are built routinely.** `RenderDevice::CreateLocalSurface`
+>    (11.4186 `0x0054F130`, inherited into `RenderDeviceD3D`'s vtable slot `+0xC`)
+>    does `new(0x120)` and calls `RenderSurface::RenderSurface` directly. It is
+>    dispatched from 14 sites, including two in `IconData::RenderIcons`, so every
+>    composited icon creates leaf surfaces. The RenderTexture/RenderSurface
+>    constructors are also reached from their DB allocators, so "a single
+>    caller" undercounts.
+> 2. **`GraphicsResource::PurgeResources`** (11.4186 `0x00446BD0`, run on device
+>    reset and `FlushGraphicsResources`) **has no thrashable test**. It does reach
+>    the stub, and flags the resource lost.
+>
+> **The verdict still stands.** `RenderSurface::Destroy` and the destructor free
+> their buffers regardless of `m_bIsLost`, so a surface that gets stuck "lost"
+> costs nothing extra.
+
+**Do not repoint these vtable slots on the strength of this report.** See §4b
+for the full argument. The reported +250/hr growth fits the known icon paths:
+the null-weenie table, relog, and the bounded item-list pool below.
+
+**Leak 6 — the inventory icon pool is trimmed only while its panel is visible:
+NOT A LEAK.**
+
+**What the original report gets right.** `UIElement_ItemList::ItemList_Flush`
+(`0x004E49F0`) clears each `UIElement_UIItem` (1,736 bytes, vtable `0x007C0498`)
+and sets it to the WAITING state `0x1000001C`. It never calls
+`InternalDeleteItem` (`0x004E41C0`), because by design the array is a recycle
+pool. The only trim, `UIElement_ItemList::UpdateEmptySlots` (`0x004E4390`),
+returns immediately unless `UIElement::IsVisible` (`0x004603A0`) is true.
+
+> **Correction (2026-11-28).** Trimming would not free anything anyway:
+> - `InternalDeleteItem` does `ListBox::RemoveItem` (`0x0046E3A0`) and then pushes
+>   the item onto `m_listUIItemCache` at `this+0x690` (`0x004E41DC`–`0x004E41E2`).
+>   It never deletes the item.
+> - `InternalCreateItem` (`0x004E4200`) pops from that cache first.
+> - The cache is drained only by the destructor.
+> - `ItemList_AddItem` reuses the first WAITING slot.
+> - `OnVisibilityChanged` also runs the trim when the panel is shown.
+>
+> So the pool is bounded by its high-water mark. It does not "grow per container
+> opened", and running the trim while the panel is hidden only moves items from
+> the list into its own cache.
+>
+> **The two-site patch (six `90`s at `0x004E439D` and six at `0x004E43C0`) is not
+> recommended.** Site 1 is stack-safe but frees nothing. Site 2 is the
+> `cmp eax,-1; jne` after reading attribute `0x10000015` (`fixedListSize`), so
+> NOPing it would give fixed-size lists dynamic slot add/remove.
 
 The original report adds a third site, `75 0D` → `75 08`, described as making the
 trim loop skip past non-WAITING items. That branch is at `0x004E4496` (not
@@ -691,8 +783,12 @@ Each `HashBase` is 0x18 bytes, and the four tables sit at a uniform 0x18 stride
 from `0x84`. The 11.4186 report listed `+0x84`, `+0x9C`, `+0xCC` and `+0x1CC`
 without identifying `+0xB4`; that gap is now closed.
 
-Bucket-node layout, from the chain walk: `+0x00` = object pointer target of the
-vtable calls, `+0x04` = `hash_next`, `+0x08` = object id.
+Bucket-node layout, from the chain walk: the hash is **intrusive** — the node *is*
+the object. `+0x00` is the object's own vptr (the target of the vtable calls),
+`+0x04` is `hash_next`, and `+0x08` is the object id. Pass the node itself as
+`this`; do not dereference `+0x00` to get an object. (Clarified 2026-11-28: the
+earlier wording "`+0x00` = object pointer" read as if the node held a pointer to
+the object.)
 
 ---
 
@@ -723,8 +819,9 @@ Ground truth is `~ACCWeenieObject`, which writes both vptrs explicitly. In
 The hash tables store the **complete-object pointer** (`object+0`), so
 `DeleteObject`'s `call [edx+0x4]` correctly reaches `ObjectBeingDeleted`.
 
-> **Correction.** The 11.4186 report labels `0x007E3E88` "primary" and
-> `0x007E3EA0` "secondary", and describes the hash tables as storing "the
+> **Correction** (since applied to the 11.4186 report, which now carries the
+> right labels; kept here for the record). The 11.4186 report labelled `0x007E3E88` "primary" and
+> `0x007E3EA0` "secondary", and described the hash tables as storing "the
 > secondary sub-object pointer". The labels are inverted: `0x007E3EA0` is the
 > vptr written at `object+0` and `0x007E3E88` is the `NoticeRegistrar` base
 > sub-object vptr at `object+0xC`. The *practical* conclusion in that report is
@@ -774,8 +871,9 @@ site in this document:
 file offset = VA - 0x400000
 ```
 
-> **Correction to the 11.4186 report**, which claims this identity holds for
-> *every* section. It does not, in either build. `.data` has a large BSS tail
+> **Correction to the 11.4186 report** (since applied there; kept for the
+> record), which claimed this identity holds for *every* section. It does not,
+> in either build. `.data` has a large BSS tail
 > (raw size `0x2D000` against a virtual size of `0xFB7D4`), so `.data1`, `.rsrc`
 > and `.reloc` are all shifted by −847,872 bytes (−`0xCF000`) relative to their
 > RVAs. All patch sites here are in `.text`, so the simple rule is safe *for
@@ -833,13 +931,17 @@ None of the three needs the original logic restructured.
 
 **Fix 1** — detour `0x00508FA0`. Call the original; **if it returns 0**, perform
 the `null_weenie_object_table` (`this+0xCC`) lookup yourself, call `0x0058F300`
-on the node's object pointer, then `HashBase::remove` (`0x005085F0`) and the
-slot-0 destructor. Highest value of the three; this is the loot-correlated leak.
+with the node itself as `this` (the hash is intrusive; see §2), then
+`HashBase::remove` (`0x005085F0`) and the slot-0 destructor. Highest value of
+the three; this is the loot-correlated leak.
 
 **Fix 2** — detour `0x00509700`. **Before** calling the original, walk
 `weenie_object_table` (`this+0xB4`) and call `0x0058F300` on each entry. The
 original's slot-0-only sweep then does no harm. Frees both the stranded
-`IconData` and the `ACWTimeStamper`.
+`IconData` and the `ACWTimeStamper`. **Unevaluated side effect (noted
+2026-11-28):** `ObjectBeingDeleted` also calls `Remove()` and
+`AddObjectToBeDestroyed` on the object's contents. Calling it during the bulk
+sweep has not been analysed for re-entrancy into the table being walked.
 
 **Fix 3** — detour `ItemList_DeleteItem` (`0x004E4C70`) and `ItemList_Flush`
 (`0x004E49F0`); call `UIRegion::ClearImage` (`0x006A0660`) on the widget before
@@ -862,8 +964,8 @@ finds:
 |---|---|---|---|---|
 | **`DwExceptionFilter`** | **`0x006B6760`** | **1292** | 1 absolute at `0x006B6D41`; **0 calls** | **YES — best** |
 | `SetRegistryKeysForWatson` | `0x006B6620` | 189 | 1 call, from `0x006B6AC0` (Watson code that never runs) | probably |
-| `BuildListOfExtraFiles` | `0x006B66F0` | 107 | 1 call, from `0x006B696C` (same) | probably |
-| `AddDllToDumpCapture` | `0x006B65C0` | 86 | 1 call, from `0x006B66EA` (same) | probably |
+| `BuildListOfFilesToUpload` | `0x006B66F0` | 107 | 1 call, from `0x006B696C` (same) | probably |
+| `AddDllToDumpCapture` | `0x006B65C0` | 86 | 1 call, from `0x006B66EA` — **inside the 16-byte `0x006B66E0` thunk below, which is called from live code** | **NO** (corrected 2026-11-28; previously "probably") |
 | `AddDllToDumpCapture` | `0x006B66E0` | 16 | 1 call from **`0x00557691` — live game code** | **NO** |
 | `TurnOnDwExceptionHandler` | `0x006B6CF0` | 144 | 1 call from `0x00724E7C` **that executes at startup** | **NO** |
 
@@ -984,6 +1086,25 @@ failed this test despite being byte-identical.
 **Only the relocation table is authoritative about which bytes are addresses.**
 Use it, take instruction boundaries from a disassembler rather than a byte
 scanner, and the ambiguity disappears. Across the two images that method finds
-**only 46 functions changed, over 99.5% identical**; four successive heuristics
+**only 46 functions changed, over 99.5% identical** (among functions of 32 bytes
+or more; 117 pairs of smaller per-object initializers also changed, see doc 13);
+four successive heuristics
 reported 2.7%, 3.5%, 40.2% and 0.84% of functions changed, and every one of them
 was wrong. See `13-client-differences-2013-vs-2015.md` for the full comparison.
+
+---
+
+**Second verification pass (2026-11-28).** Every claim in this report was
+re-checked against both binaries by an independent pass. Corrections are marked
+inline with "(Corrected 2026-11-28)" or a **Correction (2026-11-28)** block, and
+additions are marked "(Added 2026-11-28)". The substantive changes:
+
+- **The six-byte palette patch is unsafe** on the hot teardown path, so the
+  15-byte fix is required.
+- **The global-palette double delete is dead code.**
+- **Leak 6 is not a leak.**
+- **Leak 5's verdict stands**, on corrected reasoning.
+- **DAT freelists retain full payloads.**
+
+The full record, including what was and was not independently re-checked, is in
+`VERIFICATION-2026-11-28.md` at the repository root.

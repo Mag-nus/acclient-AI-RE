@@ -36,8 +36,17 @@ Every world object is two objects:
 presence masks (acclient.h:7634, 7673).
 
 `PlayerDesc : CACQualities : CBaseQualities` (acclient.h:39400, 37736, 37238) is
-allocated for every weenie in `ResetPlayerDesc` (acclient.c:436359) but stays
-mostly empty for non-players.
+allocated only for the player's own weenie: the `ACCWeenieObject` constructor
+does `new(0x90)` only when its ID equals `SmartBox::smartbox->player_id`
+(`cmp ecx,[edx+0xF4]; jne` at `0x58C846`), and `ResetPlayerDesc`
+(acclient.c:436359) is reached only through vtable slot 32 (`0x7E3F20`).
+Non-players have no `PlayerDesc`. (Corrected 2026-11-28: earlier text said it
+was allocated for every weenie.)
+
+The always-allocated sizes per world object are `ACCWeenieObject` `0x150`
+(`ACCFactory::MakeCWeenieObject_Internal`, acclient.c:390655), `CPhysicsObj`
+`0x178` (`CPhysicsObj::makeObject`, 320836) and `CPartArray` `0x78`
+(`CPartArray::CreateSetup`, 326952). (Added 2026-11-28.)
 
 `CObjectMaint` (acclient.h:33078) holds the registries. They are **not** all the
 same container type: `object_table` / `null_object_table` /
@@ -50,6 +59,11 @@ Creation: `SmartBox::HandleCreateObject` (acclient.c:145881) →
 `ACCObjectMaint::CreateObject` (391856), which recycles or builds both halves,
 applies the WeenieDesc via `SetWeenieDesc` (391179), cross-links them, and for
 the player runs `init_player` and `enter_world`.
+
+If `set_description` fails (for example, a missing motion table), `CreateObject`
+skips `AddObject` (`je` at `0x5589F9`; the 2015 function is `0x5594B0`) but still
+returns the physics object, which is then in no `CObjectMaint` table. No trigger
+was found with retail DATs. (Added 2026-11-28.)
 
 ---
 
@@ -92,8 +106,14 @@ Verified in context, each at the line that proves it:
 | `0x142` | aetheria bitfield | 220467 | inferred |
 | `0x146` | "+5 all skills" aug | 443671 | inferred |
 | `0x158` | luminance specialized-skill aug | 443673 | inferred |
-| `0x16D` | enlightenment | 443634 | inferred |
+| `0x16D` | luminance all-skills aug (`LumAugAllSkills`) | 443634 | inferred |
 | `0x17B` | vitality | 443247 | inferred |
+
+> **Correction (2026-11-28).** `0x16D` was labelled "enlightenment". The repo's
+> `protocol_enums.tsv` names it `LumAugAllSkills`. Enlightenment is property
+> `0x186`, which exists only in the 2015 client (2015 docs,
+> `13-client-differences-2013-vs-2015.md` §5; the 2013 binary has no
+> "Enlightenment" string).
 
 ### StatType
 
@@ -135,14 +155,14 @@ Declaration order is `{_w, _x, _y, _z, _attr1, _attr2}` (acclient.h:40199).
 `GetDIDFromEnumStatic` as an earlier draft said.
 
 `InqSkill` (443603–443693) adds **unconditionally**: `_init_level +
-_level_from_pp` (443631), enlightenment `0x16D` (443634), and **+10** mastery
+_level_from_pp` (443631), the luminance aug `0x16D` (443634), and **+10** mastery
 (switch opens 443637, cases to 443665) — int 300 for skills
 `{0x29,0x2C,0x2D,0x2E,0x31}`, 301 for `{0x2F}`, 302 for
 `{0x1F,0x20,0x21,0x22,0x2B}`.
 
 The `if (!raw)` block opens at **443666** and gates only `EnchantSkill` (443670),
 +5 for `0x146` (443671), and +2 × `0x158` when `_sac == 3` (443673). So UI "base"
-values still include enlightenment and mastery.
+values still include the `0x16D` aug and mastery.
 
 **Vitals**: `InqAttribute2nd` (443223) adds `0x17B` only when `stype == 1`
 (guard at 443244, read at 443247). `BoundsCheck` is at
@@ -233,12 +253,23 @@ These are separate per-type instantiations, not one template:
 | Int | 391495 | `|0x10000` at 391505 |
 | Int64 | **391518** | `|0xE0000` at **391528** |
 | Bool | **391540** | `|0xD0000` at **391550** |
-| Float | **391563** | — |
+| Float | **391563** | `|0x20000` at **391573** (`0x5581D1`) |
 
 **`OnStatUpdated` fires in seven instantiations, not two** — 391375
 (AttributeLevel), 391420 (Attribute2ndLevel), 391465 (SkillLevel), 391510 (Int),
 391555 (Bool), 391627 (DataID), 391650 (InstanceID). An earlier draft bolded the
 false claim.
+
+**The level updates call the InstanceID handler** (added 2026-11-28).
+`UpdateStat<Attribute / Attribute_2nd / Skill, ulong>` all call
+`?OnStatUpdated@ACCWeenieObject@@QAEXKK@Z` (`0x58E220`; callers `0x557D5F`,
+`0x557E5F`, `0x557F5F`), the `(ulong, ulong)` overload that the InstanceID update
+also uses (`0x5583C2`). Its switch (`0x58E310` / `0x58E2F8`) writes stat 26 →
+`pwd._monarch`, 32 → `pwd._house_owner_iid` and 44 → `pwd._pet_owner`
+unguarded, and stats 2 and 3 → `_containerID` / `_wielderID` on objects the
+player does not own. So a skill-level update for skill 26, 32 or 44 overwrites
+those IDs. Whether servers send the level-only opcodes (735/736, 741/742,
+745/746) is unverified.
 
 `WTimeStamper` (acclient.h:40374) / `ACWTimeStamper` (40381) hold a
 `PHashTable<ulong,uchar>` plus `char _house_ts`; the derived class adds nothing.
@@ -324,8 +355,10 @@ Rank is server-supplied; `_loyalty` and `_leadership` are unpacked (481196–481
 
 Titles come from **17** hardcoded switch functions spanning
 acclient.c:**482727–483643**, dispatched by `AllegianceSystem::GetTitle`
-(483645). The extra two beyond a naive male/female pairing are the male-only
-Gearknight/Tumerok/Lugian set. Aluvian male ranks 1–10: Yeoman, Baronet, Baron,
+(483645). The 17 are seven male/female pairs plus three single functions for
+Gearknight/Tumerok/Lugian, each called from both gender branches of `GetTitle`;
+the PDB folds their `…FemaleTitle` names onto the `…MaleTitle` bodies. (Corrected
+2026-11-28: earlier text said "the extra two".) Aluvian male ranks 1–10: Yeoman, Baronet, Baron,
 Reeve, Thane, Ealdor, Duke, Aetheling, King, High King.
 
 `AllegianceIndex` (acclient.h:7714), `AllegianceVersion` 1..11 (2979),

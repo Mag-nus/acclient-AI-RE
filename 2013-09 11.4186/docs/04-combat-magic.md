@@ -105,13 +105,17 @@ additional `inventoryMask & 0x3500000` guard at 407402 — blocks changes in por
 space, defers via `pendingCombatMode`, sends `0x53`, and runs `AutoTarget`
 (408690), which reselects your last attacker if attacked within 15 seconds.
 
-`GetDefaultCombatMode` (408230): location mask `0x2500000` → melee,
-`0x1000000` held caster → magic.
+`GetDefaultCombatMode` (408230): location mask `0x2500000` → melee, or
+**missile (4)** when that weapon's `_combatUse` is `COMBAT_USE_MISSILE` (2)
+(`0x56B35E`); `0x1000000` held caster → magic. (Corrected 2026-11-28: the
+missile case was missing.)
 
 Missile readiness hardcodes styles `0x8000003F`, `0x80000041`, `0x80000043`,
 `0x80000047`, `0x80000138` (Atlatl), `0x80000139` (ThrownShield) at
 acclient.c:**408576–408577**, against ready-state `0x41000003` (acclient.c:40408 /
-43458).
+43458). In 11.6096 the command-ID shift renumbers the last two to `0x8000013B` /
+`0x8000013C` (`PlayerInReadyPosition` `0x56C570`, byte table `0x56C750`); the
+accepted set is otherwise unchanged. (Added 2026-11-28.)
 
 ---
 
@@ -330,7 +334,10 @@ Burn-on-cast is server-driven: `CastSpell` only reads `ComponentIsOwned`
 
 **Latent bug**: `DetermineComponentCategory` returns `8` on lookup failure
 (430925), and that value indexes the 7-element array unguarded at
-acclient.c:**431555, 431701, 431762**.
+acclient.c:**431555, 431701, 431762**. Index 8 is `this+0x24`, the vfptr of the
+intrusive table embedded in `objectIDHash`, so the code walks that vtable as a
+list (`mov eax,[esi+eax*4+4]` at `0x5867F4`, the 431555 site). (Added
+2026-11-28.)
 
 Auto-restock is `PlayerModule::desired_comps_` (function 513140, clamp 0..5000 at
 513152–513153) and `gmVendorUI::FillComponentList` (function **246299**), where
@@ -461,12 +468,14 @@ pairing.
 | `0x8000003E` | SwordCombat | **`0x80000046`** | **DualWieldCombat** |
 | **`0x8000003F`** | **BowCombat** | `0x80000047` | ThrownWeaponCombat |
 | `0x80000040` | SwordShieldCombat | `0x80000048` | Graze |
-| `0x80000041` | CrossbowCombat | `0x80000049` | **Magi** |
+| `0x80000041` | CrossbowCombat | `0x80000049` | **Magic** |
 | `0x80000042` | UnusedCombat | `0x800000E8` | BowNoAmmo |
 | `0x80000043` | SlingCombat | `0x800000E9` | CrossBowNoAmmo |
 | `0x80000138` | AtlatlCombat | `0x80000139` | ThrownShieldCombat |
 
-(The string at 43528 is `"Magi"`, not "Magic".)
+(The name is `"Magic"`: the table entry between Graze and Hop points to
+`0x803AB4`, which holds `Magic\0`. The `"Magi"` at acclient.c:43528 is an IDA
+rendering artifact. Corrected 2026-11-28: earlier text said the reverse.)
 
 ---
 

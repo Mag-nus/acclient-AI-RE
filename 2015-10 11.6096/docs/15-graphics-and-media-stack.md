@@ -32,7 +32,8 @@ anywhere in the client.
 ### It is loaded at runtime, not imported
 
 `d3d9.dll` does not appear in the import table. `D3DPolyRender::Startup`
-(`0x0059E9F0`) loads it explicitly:
+(`0x0059FB00`; `0x0059E9F0` in 11.4186) loads it explicitly. The listing below
+is from **11.4186**:
 
 ```asm
 59e9f8: call 54e9b0                  ; Render::Startup
@@ -42,7 +43,7 @@ anywhere in the client.
 59ea11: je   59ea2e                  ; failed -> error path
 59ea13: push 0x7e5578                ; "Direct3DCreate9"
 59ea18: push eax
-59ea19: call DWORD PTR ds:0x836388   ; GetProcAddress
+59ea19: call DWORD PTR ds:0x836388   ; GetProcAddress, via the MSLU pointer
 59ea21: je   59ea2e
 59ea23: push 0x20                    ; D3D_SDK_VERSION = 32
 59ea25: call eax                     ; Direct3DCreate9(32)
@@ -55,7 +56,14 @@ anywhere in the client.
 ```
 
 `push 0x20` is `D3D_SDK_VERSION` (32), confirming the Direct3D 9 SDK. The debug
-runtime `d3d9d.dll` is referenced separately at `0x007EC3F4`.
+runtime `d3d9d.dll` is referenced separately at `0x007ED4CC`.
+
+(Corrected 2026-11-28: `GetProcAddress` is not in the import table of either
+build. `0x836388` — `0x837388` in 11.6096 — is the Microsoft Layer for Unicode
+thunk pointer `_kernel32_GetProcAddress_Ptr` / `__imp__GetProcAddress@8` in
+`.data`. It starts out pointing at `kernel32_GetProcAddress_Thunk` (11.4186
+`0x5DE8DE`), which resolves the name `"GetProcAddress"`, patches the pointer and
+jumps through it.)
 
 Loading dynamically is why the client can start on a machine without D3D9 and
 report a clean error rather than failing at load time.
@@ -79,9 +87,16 @@ rasteriser path.
 
 A full enumeration of the D3D9 COM surface — built by locating the device
 pointer at `RenderDeviceD3D+0x468` and resolving the method behind all 231 loads
-of that field — found no shader creation, no vertex-declaration creation and no
-state blocks on any path. The presence of `RenderDeviceD3D::SetFFFogProperties`
-("FF" = fixed function) is the corroborating name.
+of that field — found no shader creation and no state blocks on any path. The
+presence of `RenderDeviceD3D::SetFFFogProperties` ("FF" = fixed function) is the
+corroborating name.
+
+(Corrected 2026-11-28: this also said no vertex declarations are created. D3DX
+creates them: `D3DXCreateMeshFVF` (`0x5EE7E5`) → `D3DXCreateMesh` (`0x5ECC87`)
+→ `GXTri3Mesh<ushort>::Resize` (`0x5E7F7D`) → `IDirect3DDevice9` slot `+0x158`,
+`CreateVertexDeclaration`, at `0x5E8001` (11.4186 `0x5E6E96`). That call goes
+through the mesh's own copy of the device pointer (`[ebx+0x230]`), not
+`RenderDeviceD3D+0x468`, so the enumeration could not see it.)
 
 Rendering is therefore fixed-function transform and lighting with multitexturing.
 The `vs_1_1`, `vs_2_0` and `ps_2_0` strings each occur exactly once — those live
@@ -92,7 +107,7 @@ client code.
 
 There is no `d3dx9_XX.dll` dependency to satisfy, because D3DX is linked in. The
 evidence is that its AMD-optimised math routines are **local functions** with
-their own addresses:
+their own addresses (11.4186 addresses shown):
 
 ```
 00607000  AMDSSE_D3DXPlaneTransformArray
@@ -134,7 +149,7 @@ compressed audio: `acmStreamOpen`, `acmStreamConvert`, `acmStreamSize`,
 ## 3. Video
 
 Movie playback goes through **DirectShow**, constructed as COM objects via
-`ole32`, from `MovieTheatre::Init` (`0x006BC660`) which builds an `IGraphBuilder`
+`ole32`, from `MovieTheatre::Init` (`0x006BD530`) which builds an `IGraphBuilder`
 and calls `Render` on it. There is no bundled codec — playback depends on
 whatever DirectShow filters are installed on the machine.
 
@@ -144,13 +159,14 @@ whatever DirectShow filters are installed on the machine.
 
 Easy to miss, because `DINPUT8.DLL` does **not** appear in the import table. It
 is loaded dynamically instead: the string appears twice — ANSI `DINPUT8.DLL` at
-`0x007FEF94` and UTF-16 at `0x007FEF7C` (2013), right after `DirectInput8Create`
-at `0x007FEF68` — and only the lowercase spelling `dinput8.dll` is absent. But
-DirectInput is used, and the proof is both a data structure and a dynamic load:
+`0x008000BC` and UTF-16 at `0x008000A4`, right after `DirectInput8Create` at
+`0x00800090` (11.4186: `0x007FEF94`, `0x007FEF7C`, `0x007FEF68`) — and only the
+lowercase spelling `dinput8.dll` is absent. But DirectInput is used, and the
+proof is both a data structure and a dynamic load:
 
 `c_dfDIMouse2` — the standard DirectInput mouse data format — sits at
-`0x0080691C` in `.rdata`, and its fields check out exactly against the
-documented `DIDATAFORMAT` layout:
+`0x00807ACC` in `.rdata` (11.4186: `0x0080691C`), and its fields check out
+exactly against the documented `DIDATAFORMAT` layout:
 
 | Field | Value | Expected |
 |---|---|---|
@@ -159,15 +175,16 @@ documented `DIDATAFORMAT` layout:
 | `dwFlags` | `0x2` | `DIDF_RELAXIS` |
 | `dwDataSize` | 20 | `sizeof(DIMOUSESTATE2)` |
 | `dwNumObjs` | 11 | 3 axes + 8 buttons |
-| `rgodf` | `0x006B8020` | object-format array |
+| `rgodf` | `0x006B8EF0` (11.4186: `0x006B8020`) | object-format array |
 
-It is referenced from **`CInputManager_WIN32::AddDevice`** (`0x006873A7`), so it
-is live, not dead library data. The string `DirectInput8Create` occurs exactly
-once. The API entry point is reached by the same dynamic-load pattern as d3d9:
-`CInputManager_WIN32::OnStartup` (`0x00687D70`) does `push 0x7fef94; call
-[LoadLibraryA]` to load `DINPUT8.DLL`, then `push 0x7fef68; call [GetProcAddress]`
-to resolve `DirectInput8Create`. DirectInput is therefore used via dynamic load,
-not a static import.
+It is referenced from **`CInputManager_WIN32::AddDevice`** (`0x006883F7`;
+11.4186 `0x006873A7`), so it is live, not dead library data. The string
+`DirectInput8Create` occurs exactly once. The API entry point is reached by the
+same dynamic-load pattern as d3d9: `CInputManager_WIN32::OnStartup`
+(`0x00688DA0`; 11.4186 `0x00687D70`) does `push 0x8000bc; call [LoadLibraryA]`
+to load `DINPUT8.DLL`, then `push 0x800090; call [0x837388]` — the MSLU
+`GetProcAddress` pointer (see §1) — to resolve `DirectInput8Create`. DirectInput
+is therefore used via dynamic load, not a static import.
 
 ## 4. 2D and images
 
@@ -180,8 +197,8 @@ not a static import.
 evidence in the binary:
 
 ```
-0x00907180  "ijl15l.lib"  "1.51.12"
-0x00906680  "Software\Intel Corporation\PLSuite\IJLib"   ... "USECPU"
+0x00908180  "ijl15l.lib"  "1.51.12"
+0x00907680  "Software\Intel Corporation\PLSuite\IJLib"   ... "USECPU"
 ```
 
 So IJL 1.5, with a registry key that lets the library's CPU dispatch be
@@ -202,7 +219,7 @@ Other DLL names referenced as strings, i.e. candidates for dynamic load rather
 than static imports: `unicows.dll` (the Microsoft Layer for Unicode, for Win9x),
 `keystone.dll`, `chatclient.dll`, `corestrings.dll`, `acpl.dll`,
 `plugins\ACPluginManager.dll`, `plugins\ACHelpPlugin.dll`, `Trowser.dll`
-(`0x0079C50C`), `msxml4.dll` (`0x007CB7C0`), `WININET.dll`, `msvfw32.dll`,
+(`0x0079D564`), `msxml4.dll` (`0x007CC598`), `WININET.dll`, `msvfw32.dll`,
 `avicap32.dll`, `sensapi.dll`,
 `rasapi32.dll`, `secur32.dll`.
 
@@ -224,8 +241,8 @@ MSVCP70.dll   1   DSOUND.dll    1
 |---|---|---|
 | `D3DPolyRender::Startup` | `0x0059E9F0` | `0x0059FB00` |
 | `Render::StartupRenderingSystem` | `0x0054C4B0` | `0x0054D0C0` |
-| `D3DPolyRender::SelectBestAdapter` | `0x0059BFC0` | — |
-| `D3DPolyRender::DetectDisplayModes` | `0x0059DE90` | — |
+| `D3DPolyRender::SelectBestAdapter` | `0x0059BFC0` | `0x0059CFD0` |
+| `D3DPolyRender::DetectDisplayModes` | `0x0059DE90` | `0x0059EFA0` |
 | `D3DPolyRender::ConstructMesh` | `0x0059DFA0` | `0x0059F0B0` |
 | `RenderDeviceD3D::DetectDisplayFormats` | `0x005A1BE0` | `0x005A2CF0` |
 | `SoundManager::Init` | `0x00550640` | `0x00551250` |
@@ -245,6 +262,11 @@ files, not read from a decompilation. Negative results (`d3d8`, `opengl32`,
 `CreateVertexShader`, …) are raw byte-count searches over the entire image in
 both builds, so they are strong: those tokens do not exist anywhere, in code or
 data.
+
+(Corrected 2026-11-28: several addresses in §§1–5 were 11.4186 values given
+without a label. Each has been replaced by its 11.6096 value, confirmed by byte
+search or by an `exact` row in `symbol_transplant_11.6096.tsv`, or labelled
+11.4186 where the 2013 listing is kept.)
 
 **One methodological caveat.** The 11.6096 addresses above were resolved by
 matching relocation-normalised function bodies. That method uses a heuristic

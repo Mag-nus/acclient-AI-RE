@@ -22,7 +22,9 @@ sequentially on the main thread.
 ```
 WinMain
  └─ Client::Init      network, DATs, device, UI
- └─ Client::Run  ──►  while (Client::UseTime())
+ └─ Client::Run  ──►  while (UseTime())                virtual → gmClient::UseTime:
+                        UIQueueManager::UseTime        drains queue 9 (UI events)
+                        then tail-jumps to Client::UseTime:
                         Timer::update_time
                         Device::DoEventLoop            Win32 pump; returns true to quit
                         ClientNet::UseTime             socket recv, ack, flow control
@@ -50,7 +52,10 @@ call and emitted both bodies in full. The third pass corroborated this with a se
 name-stripped decompilation of the same build and three further arguments — a
 rigid +0x360 block rebase, a two-sided orphan-closure test, and an identical
 dual-decompiler failure signature — making the transfer to 11.4186 as strong as
-static evidence allows. See `08-client-core.md` §2.
+static evidence allows. See `08-client-core.md` §2. (Corrected 2026-11-28: the
+diagram began at `Client::UseTime` and omitted the `gmClient::UseTime` override
+at 0x4017B0, which calls `UIQueueManager::UseTime` through the manager at
+`gmClient+0x118` and then tail-jumps to `Client::UseTime` at 0x411C40.)
 
 One correction this forced: earlier drafts put `UIFlow::Update` in the frame
 pump. It is **not** there, and it has no visible caller in any of the four
@@ -58,6 +63,14 @@ decompilations. `UIFlow` derives from `Interface`, whose vtable holds only the
 six COM-ish slots, and `Client::m_ui` is only ever stored and cleared — so the
 whole class is reached through the `Turbine_GUID` registry. Identifying the
 caller would need the binary's `.rdata`.
+
+> **Correction (2026-11-28).** The binary identifies the caller. `UIFlow::Update`
+> is slot `+0x28` of the `UIFlow` vtable at 0x79E20C, and the only call to that
+> slot through `UIFlow::m_instance` is in
+> `UIPersistantData::RecvNotice_CharacterSet` (0x47991C). Queued UI-mode changes
+> are applied by `UIFlow::ListenToGlobalMessage` on global message 3, which
+> `UIElementManager::UseTime` broadcasts every frame. See `08-client-core.md`
+> §2 and §4.
 
 Two timing rules are observable. There is **no frame cap when the window is
 active**; `Device::DoFrameSleep` throttles to roughly 10 fps when inactive.
@@ -82,8 +95,11 @@ They cross-link by pointer and are registered in **parallel hash tables** in
 twin for objects whose cell isn't loaded yet.
 
 "Weenie" is Turbine's own term for the game-data entity as opposed to the
-physical one. A third layer sits under the weenie:
+physical one. A third layer sits under the player's own weenie:
 `PlayerDesc : CACQualities : CBaseQualities` holds the sparse property tables.
+(Corrected 2026-11-28: this implied every weenie has one. The `ACCWeenieObject`
+constructor allocates a `PlayerDesc` only when the object's ID is the player's,
+`cmp ecx,[edx+0xF4]; jne` at 0x58C846; see `03-object-model.md`.)
 
 `SmartBox` is the world-session hub that owns the object registry, physics,
 landscape, camera, and player pointer. Effectively every 3D-world network event
@@ -115,7 +131,8 @@ UDP datagram
 
 The UI never reads the network directly and the network never touches widgets.
 The seam is the **notice system** — a publish-subscribe bus of 157
-`SendNotice_*` symbols and 152 defined `RecvNotice_*` handlers. A stat update writes into
+`SendNotice_*` symbols and 169 distinct `RecvNotice_*` handler names in the PDB
+(the decompilation shows 154; corrected 2026-11-28 from 152). A stat update writes into
 `CACQualities`, fires a notice, and any window registered for it re-queries and
 marks itself dirty.
 
@@ -241,8 +258,11 @@ too strong** — the client ships a server-driven plugin audit
 queries with the loaded plugin's name, author, e-mail, and webpage.
 
 This build also **never installs a `SetUnhandledExceptionFilter` handler** — the
-Turbine filter, the 100 MB emergency pool, and Watson reporting are all present
-but gated behind a debug bit that `Turbine::Debug::Init` clears at startup.
+Turbine filter and the 100 MB emergency pool are present but gated behind a debug
+bit that `Turbine::Debug::Init` clears at startup, and Watson reporting is present
+but gated on an `fInstallNow` flag that its only construction passes as 0.
+(Corrected 2026-11-28: Watson was described as gated by the same debug bit. The
+gate is at 0x6B5DF2, and the `push 0` at 0x723F65.)
 (The CRT's own `__try/__except` frame around `WinMain` still exists, so "no crash
 handling of any kind" would overstate it.)
 
@@ -250,7 +270,8 @@ That is coherent with the sanctioned-plugin culture: `APIManager` deliberately
 loads a third-party DLL named in the registry and hands it a 52-method COM
 interface. Decal was a supported extension point, not a hack. (Though 16 of those
 52 methods are `E_FAIL` stubs — the trade and salvage automation surface was
-declared and never finished.)
+declared and never finished — and `GetIsOutdoors`, slot 26, is an `E_NOTIMPL`
+stub, `mov eax,0x80004001; ret 8` at 0x559F70. Added 2026-11-28.)
 
 Details: `02-networking.md`, `04-combat-magic.md`, `08-client-core.md`.
 
@@ -319,7 +340,10 @@ constants passed to `GetByEnum`, not data IDs. The real DIDs are in
 
 **IDA mislabels struct fields.** Several branches inside `CACQualities::UnPack`
 carry the wrong `CBaseQualities` field names, and the `Client` struct's
-command-line member names are offset-shifted and simply wrong. Trust
+command-line member names are offset-shifted and simply wrong. (Corrected
+2026-11-28: the names are right. The decompiled code applies them 4 bytes low
+because it types the `ArgumentParser` sub-object at `Client+4` as a `Client*`;
+see `08-client-core.md` §15.) Trust
 `SetPackHeader` and `operator new` sizes over decompiled field names.
 
 **Trampolines abound.** `MasterDBMap::Init`, `DiskController::LoadData`, and
@@ -395,7 +419,9 @@ commands are all in the production build. No GM-only commands ship.
 **The build itself is recoverable.** The PDB gives 16,232 function symbols and
 1,091 module records with original paths under `d:\ac1_sep13\output\obj\…\WIN32\
 retail\`, confirming that the `Portal*` / `AC*` / `GAME*` / `ENGINE*` prefixes
-are a genuine four-layer static-library split rather than a naming convention.
+are a genuine static-library split rather than a naming convention. (Corrected
+2026-11-28: five layers, not four. The fifth is Turbine's CORE, 54 modules
+under `d:\core\core_dev\output\obj\CORE\`.)
 
 ---
 

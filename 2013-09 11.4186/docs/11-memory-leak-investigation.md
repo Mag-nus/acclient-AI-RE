@@ -15,18 +15,25 @@ than stated.**
 
 | Claim | Finding |
 |---|---|
-| "The client leaks memory over time" | **Confirmed** — five independent leaks, plus a structural amplifier. A sixth was reported externally and could **not** be confirmed (§4b, leak 5) |
+| "The client leaks memory over time" | **Confirmed** — four independent leaks, plus a structural amplifier. Two more were reported externally, and on re-examination **neither is a leak** (§4b, leaks 5 and 6). (Corrected 2026-11-28: previously "five", counting leak 6.) |
 | "Icon files are not being freed" | **Not supported as stated.** All 17 icon-DID acquisitions are correctly refcounted and released. But icon *pixel* memory does leak, through a different object (`IconData`) on a different trigger — and **item-appearance memory leaks badly through `Palette`, see §0b** |
 | "Looting makes it worse" | **Confirmed.** Two separate mechanisms: server messages about objects the client has not yet materialized (§2), and a leaked 8 KB palette for every item appearance loaded (§0b) |
 
-Five defects are known. Ranked by size, the palette leak in **§0b dominates the
-three below combined** — read it first. **§4b** covers two externally-reported
-leaks: the inventory icon pool, which is trimmed only while its panel is visible
-and is **confirmed** in both builds; and a claim that `RenderSurface` and
-`RenderTexture` inherit a do-nothing `PurgeResource` and are therefore flagged
-and skipped forever, which is **not confirmed** — every component of that
-mechanism is real, but neither class reaches it. The original three, ranked by
-how well each matches the reported symptom:
+Four defects are known. Ranked by size, the palette leak in **§0b dominates the
+three below combined**, so read it first.
+
+**§4b** covers two externally-reported leaks, and neither holds up:
+
+- **The inventory icon pool** is trimmed only while its panel is visible, but
+  trimming would free nothing. Deleted items go into the list's own reuse
+  cache, so the pool is bounded by its high-water mark. (Corrected 2026-11-28:
+  this was previously listed as confirmed.)
+- **The claim that `RenderSurface` and `RenderTexture` inherit a do-nothing
+  `PurgeResource`**, and are therefore flagged and skipped forever, is not
+  confirmed. The stub is real and is reached, but a surface stuck "lost" still
+  frees its buffers.
+
+The original three, ranked by how well each matches the reported symptom:
 
 1. **`null_weenie_object_table` is never reaped** (§2) — a genuine asymmetry bug.
    Unbounded, monotonic, **correlates with looting**. This is the best match for
@@ -57,11 +64,16 @@ has already initialised to 1:
 ```
 
 `Palette::releasePalette` (`0x0053DFB0`) decrements once and frees only at zero,
-so every manufactured palette settles at 1 and is never destroyed. All three
-creation sites — `CPartArray::SetPalette`, `PalShift::MakeNewSurface` and
-`ClientCharGenState::ClientCharGenState` — pair with exactly one release each,
-and nothing calls `copyRef` on a fresh palette, so the increment is genuinely
-unpaired.
+so every manufactured palette settles at 1 and is never destroyed. There are
+three creation sites: `CPartArray::SetPalette`, `PalShift::MakeNewSurface` and
+`ClientCharGenState::ClientCharGenState`. Every reference later taken on such a
+palette has a matching release, so the factory's increment is the one genuinely
+unpaired reference. The references taken are each part's `shiftPal` and each
+palettized surface's `copyRef` at `0x0050DF4B` / `0x00535EBF`. PalShift's
+cleanup releases its palette both explicitly and through `CSurface::Destroy`.
+(Corrected 2026-11-28: this previously said each site "pairs with exactly one
+release" and that "nothing calls `copyRef` on a fresh palette". Both are false.
+The full accounting is in doc 12 §0b.)
 
 Each leaked palette strands **8,192 bytes** of colour data plus a 72-byte object,
 and `CPartArray::SetPalette` runs on essentially every object appearance load.
@@ -71,7 +83,12 @@ deleting destructor **twice** on the same object (`0x0053E00C` and `0x0053E015`)
 where `DBObj::Release` (`0x00415160`) — the house idiom — calls it once. The two
 bugs currently cancel: because the refcount never reaches zero, the double free
 is never reached. Removing the increment alone makes it reachable on the
-dominant path.
+dominant path. On ordinary object teardown, the last reference released is a
+surface's, and `CSurface::Destroy` releases it through `releasePalette` at
+`0x0053620D`. The same holds on every `0xF625` ObjDescEvent and on PalShift
+cleanup. **So the published six-byte patch is unsafe on its own.** (Confirmed
+2026-11-28; doc 12 §0b briefly argued the opposite, and that argument is
+retracted.)
 
 **Fix — three sites, 15 bytes:**
 
@@ -104,10 +121,20 @@ the same mechanism:
 
 The branch is entered only when the argument *is* the global palette, so both
 calls land on the same object; the global is nulled at `0x0053DFEA`, one
-instruction too late to stop the second call. Whether this site is reachable
-depends on whether the global palette's refcount ever reaches zero, which is
-untested here. If it can, this branch needs the same treatment as the
-object-cache branch.
+instruction too late to stop the second call.
+
+> **Resolved (2026-11-28): this branch is dead code, so no patch is needed.**
+> - The global is `Palette::solid_color_palette` (`0x00845748`; 11.6096
+>   `0x00846758`).
+> - It lives in the zero-initialised BSS tail of `.data`.
+> - Its only three relocated references in the whole image are inside
+>   `releasePalette` itself: the reads at `0x0053DFBB` and `0x0053DFDB`, and the
+>   store of 0 at `0x0053DFEC`. The 11.6096 references are at `0x0053ED1B`,
+>   `0x0053ED3B` and `0x0053ED4C`.
+>
+> Nothing ever stores a non-null value there, so the `cmp esi,ecx` can only
+> match a null argument, which the preceding `test esi,esi` has already
+> rejected.
 
 > **Why §1 below did not catch it.** That section argues that in this cache
 > design "a Get without a Release pins a DID, it does not allocate", so refcount
@@ -222,13 +249,34 @@ So the freelist can never exceed `m_nMaxSize` however fast objects are released.
 `DBOCache::UseTime`'s one-object-per-tick eviction is only the *idle shrink* from
 max down to ideal — the 30-second gate delays shrinking but can never permit
 growth. Across all 50 registered types in the base `MasterDBMap` the worst case is
-Σ`m_nMaxSize` = **3731** payload-freed shells, on the order of hundreds of KB (a
-further 15 types in `gmMasterDBMap` bring the totals to 65 types / 3956). `DBCache::UseTime`
-(80049–80071) services **every** cache each tick, not a subset.
+Σ`m_nMaxSize` = **3731** objects (a further 15 types in `gmMasterDBMap` bring the
+totals to 65 types, Σideal 1,304 / Σmax 3,956). `DBCache::UseTime` (80049–80071)
+services **every** cache each tick, not a subset.
 
-Freelisted objects are also emptied shells: `FreeObject` (83049) calls the
-object's virtual `Destroy()` — which frees the payload (e.g. `RenderSurface` at
-128351 frees `sourceBits` and `m_pSurfaceBits`) — *before* freelisting.
+> **Correction (2026-11-28): freelisted objects keep their full payload.** This
+> paragraph previously said they are "emptied shells" because `FreeObject`
+> calls the object's virtual `Destroy()` before freelisting. It does not.
+>
+> - `FreeObject` (`0x00416700`; decompiled as `vfptr[1].Release` at 83049)
+>   calls DBObj vtable slot **`+0x2C`**.
+> - For CGfxObj, ImgTex, CSurface, Palette, CSetup and RenderSurface, that slot
+>   is the shared stub `0x00415200` = `mov al,1; ret`. `RenderSurface::Destroy`
+>   (`0x004443E0`, which frees `sourceBits` and `m_pSurfaceBits`) is at slot
+>   **`+0x3C`**, and runs only from the destructor.
+>
+> So a freelisted object keeps everything it had loaded: vertex and polygon
+> arrays, BSPs, the managed mesh, pixel buffers. It also keeps the surfaces,
+> textures and palettes it AddRef'd, and those are on no freelist and under no
+> cap.
+>
+> In steady state each list holds about its ideal size, because `UseTime` trims
+> only above ideal. Examples: GfxObj 100, ImgTex 100, RenderSurface 100,
+> CSurface 50, Palette 60.
+>
+> The bound above therefore still holds, but in *objects*, not in bytes, and the
+> retained memory is not "hundreds of KB". It cannot be sized without the DAT
+> files. The ideal sizes are a real footprint lever, contrary to what this
+> report and CLAUDE.md previously said.
 
 And objects that are **not** freelist-eligible are deleted immediately rather
 than floating: `FreeObject`'s `else` branch goes straight to `DestroyObj`
@@ -390,8 +438,17 @@ texture per UI surface (call at 124970–124976).
 
 **Every eviction path keys on `m_bIsThrashable`,** which defaults to 0 in the
 `GraphicsResource` constructor (131482) and is set to 1 at only four sites — all
-`D3DPOOL_DEFAULT` VRAM objects (136532, 365482, 687250, 687549). Both purge paths
-require the flag (131206, 131609).
+`D3DPOOL_DEFAULT` VRAM objects (136532, 365482, 687250, 687549). Both periodic
+purge paths require the flag (131206, 131609).
+
+(Added 2026-11-28.) There are two further reclaim paths, and neither changes
+the conclusion, because both release only the D3D-side payload:
+
+- `GraphicsResource::PurgeResources` (`0x00446BD0`) runs on device reset and
+  `FlushGraphicsResources`. It does **not** test the flag; it calls slot `+0x08`
+  on every resource not already lost.
+- `DiscardResourceBytes` (`0x00447270`) is an LRU purge run on
+  `D3DERR_OUTOFVIDEOMEMORY`.
 
 **Therefore `PurgeOldGraphicsResources` cannot free a single byte of system
 RAM.** It is a VRAM-only mechanism. Additionally, `PurgeResource` never destroys
@@ -411,8 +468,9 @@ if (m_TotalVideoMemoryInBytes >= 0xC00000 && avail >= 0x1800000)
 else    return true;
 ```
 
-`m_TotalVideoMemoryInBytes` is `GetAvailableTextureMem()` sampled once at device
-creation (460019). On a card with plenty of VRAM, current-available stays above a
+`m_TotalVideoMemoryInBytes` is `GetAvailableTextureMem()` sampled at device
+creation (460019) and again on device reset. That makes it "available at the last
+reset", not total VRAM. On a card with plenty of VRAM, current-available stays above a
 quarter of startup-available, so this returns **false** and the purge never
 executes.
 
@@ -422,13 +480,20 @@ what §3 prevents.
 
 ---
 
-## 4b. Two externally-reported leaks — one confirmed, one not
+## 4b. Two externally-reported leaks — neither is a leak
 
 Both were reported by a third party against 11.6096 and checked here against both
-builds. **Leak 6 is confirmed** and is present in 11.4186 and 11.6096 alike.
-**Leak 5 is not**: its individual components are all real, but the class it names
-never reaches the code path it blames, and the section records why. Read leak 5
-as a worked negative, not as a defect to patch.
+builds. **Neither holds up.**
+
+- **Leak 6.** The visibility-gated trim is real, but trimming would free
+  nothing: the pool is bounded by its high-water mark.
+- **Leak 5.** The stub is real and can be reached, but reaching it costs no
+  memory.
+
+Read both as worked negatives, not as defects to patch.
+
+(Corrected 2026-11-28. This section previously confirmed leak 6, and gave two
+reasons for leak 5 that were wrong; the corrections are marked below.)
 
 ### Leak 5 — the `PurgeResource` stub is real, but neither named class reaches it
 
@@ -514,7 +579,29 @@ vtable that matters sits at `+0x30`, not at `+0`:
   `+0x8` is never set.
 
 So the reported chain — reach the stub, get flagged, be skipped forever — is not
-reachable for either class as far as this analysis can establish.
+reachable *through `PurgeOldResources`* for either class.
+
+> **Correction (2026-11-28).** Two of the supporting claims above are wrong.
+> The verdict does not change.
+>
+> 1. **Leaf objects are built.** `RenderTexture::Allocate` (`0x0044C4D0`) and
+>    `RenderSurface::Allocate` (`0x004443D0`) are tail-jumps straight into the
+>    base constructors, so "exactly one caller" and "two callers" undercount.
+>    `RenderDevice::CreateLocalSurface` *is* dispatched: it is `RenderDeviceD3D`
+>    vtable slot `+0xC` (`0x007E5500`+0xC = `0x0054F130`), called through
+>    `render_device` from 14 sites. Two of those are in `IconData::RenderIcons`,
+>    for example `call [edx+0xc]` at `0x0058D2CC`, so every composited icon
+>    creates leaf `RenderSurface`s.
+> 2. **`GraphicsResource::PurgeResources`** (`0x00446BD0`, run on device reset
+>    and `FlushGraphicsResources`) **does not test `m_bIsThrashable`.** It calls
+>    slot `+0x08` on every resource that is not already lost, so the stub *is*
+>    reached and leaf surfaces are flagged lost on every reset.
+>
+> Why this is still not a leak: being flagged lost only means purge never
+> releases the object again, and purge releases only D3D-side payload in the
+> first place. `RenderSurface::Destroy` and the destructor free the object's
+> buffers regardless of `m_bIsLost`, so its memory is still reclaimed exactly
+> when its refcount reaches zero.
 
 **What is left standing.** Anything not marked thrashable is never purged at all,
 so a `RenderSurface`'s buffers are reclaimed only when its refcount reaches zero.
@@ -522,11 +609,13 @@ That is a restatement of §4, not a distinct defect, and it does not depend on t
 stub.
 
 **Honest limit.** The report cites roughly +250 instances/hour and says
-repointing slot 2 at `Destroy` halved that. The growth is a real measurement and
-this analysis does not explain it: if the stub is never invoked, a fix to the
-stub should be inert. Either those instances are D3D subclasses counted under the
-base class name, or there is a path here that has not been found. Worth resolving
-before anyone patches vtables on this basis.
+repointing slot 2 at `Destroy` halved that. The growth is a real measurement.
+Leaf `RenderSurface`s are created for every composited icon (see the correction
+above), so it plausibly comes from icon paths already documented: the
+null-weenie table (§2), the relog strand (§3), and the never-evicted
+spell-icon caches (§5). This attribution is not verified, and neither is the
+reported effect of the vtable change. Worth resolving before anyone patches
+vtables on this basis.
 
 ### Leak 6 — the inventory icon pool is trimmed only while its panel is visible
 
@@ -555,12 +644,36 @@ The only trim path, `UIElement_ItemList::UpdateEmptySlots` (11.4186
 4e439d  0f 84 f3 01 00 00   je ...    ; not visible -> return immediately
 ```
 
-Close the panel and the list is invisible, so the pool is never trimmed; every
-container opened adds to it. `0x1000001C` is the WAITING state — the same
-constant `Flush` sets and `UpdateEmptySlots` later compares
-(`cmp eax,0x1000001C`, 11.6096 `0x004E4491`), which ties the two halves together.
+Close the panel and the list is invisible, so the pool is never trimmed.
+`0x1000001C` is the WAITING state — the same constant `Flush` sets and
+`UpdateEmptySlots` later compares (`cmp eax,0x1000001C`, 11.6096 `0x004E4491`),
+which ties the two halves together.
 
-**Proposed patch** (11.6096; byte values verified against the image here):
+> **Correction (2026-11-28): this is not a leak, and trimming would free
+> nothing.**
+>
+> - `InternalDeleteItem` (11.6096 `0x004E41C0`) calls `ListBox::RemoveItem`
+>   (`0x0046E3A0`) and then pushes the item onto `m_listUIItemCache` at
+>   `this+0x690` (`0x004E41DC`–`0x004E41E2`). It does not delete it.
+> - `InternalCreateItem` (`0x004E4200`) pops from that cache (head `+0x694`,
+>   count `+0x69C`) before allocating.
+> - The cache is drained only by the destructor.
+> - `ItemList_AddItem` (11.4186 `0x004E3E00`) reuses the first WAITING slot.
+> - `OnVisibilityChanged` (11.6096 `0x004E4990`) also runs the trim when the
+>   panel is shown.
+>
+> The pool is therefore bounded by its high-water mark. The earlier claim that
+> "every container opened adds to it" was wrong, and running the trim while
+> hidden would only move items from the list into its own cache.
+>
+> **The patch below is not recommended.** Site 1 is stack-safe but frees
+> nothing. Site 2 is the `cmp eax,-1; jne` after
+> `GetAttribute_Int(0x10000015)` (`fixedListSize`; 11.6096 `0x004E43BE`), so
+> NOPing it would give fixed-size lists dynamic slot add/remove. Kept for the
+> record only.
+
+**Proposed patch, as reported — not recommended** (11.6096; byte values verified
+against the image here):
 
 | VA | current | change to | effect |
 |---|---|---|---|
@@ -595,15 +708,16 @@ constant `Flush` sets and `UpdateEmptySlots` later compares
 > lands on `inc ebx` and loops back to `0x004E4462`, which re-reads the *same*
 > `[esi+0x610]-1` — nothing was deleted, so the count did not move — re-tests the
 > same non-WAITING item, and spins until `ebx` reaches `ebp`. It deletes nothing
-> extra. It is inert apart from the wasted iterations, so the growth the report
-> observes stopping is attributable to the two gate removals above.
+> extra. It is inert apart from the wasted iterations. (Corrected 2026-11-28:
+> this previously attributed the reported effect to the two gate removals, but
+> they free nothing either. The reported observation is unexplained by the code.)
 
 The reported heap observation — roughly 80% of leaked instances holding item-GUID
 zero at `+0x5FC` — is a runtime measurement and cannot be checked from the image.
 It is recorded as reported, not verified.
 
-Both defects are present in 11.4186 and 11.6096 alike, consistent with §13's
-finding that the two builds are over 99.5% identical.
+The code examined for both reports is identical in 11.4186 and 11.6096,
+consistent with doc 13's finding that the two builds are over 99.5% identical.
 
 ---
 
@@ -632,6 +746,21 @@ it raises the floor, it does not grow.
 refcount 1 forever. Bounded in practice by the number of distinct dimension
 tuples the client requests, so a fixed high-water cost rather than a runtime leak
 — but it is genuinely never evicted.
+
+**Spell and spell-component icon caches are never evicted** (added 2026-11-28).
+
+- `ClientMagicSystem::GetSpellIcon` (`0x00568BF0`; 11.6096 `0x00569990`) and
+  `GetSpellComponentIcon` (`0x00568CB0`; 11.6096 `0x00569A50`) each composite a
+  32×32 local surface per ID, via `render_device` vtable `+0xC` at `0x00568C35`.
+  Each also allocates a `Graphic`. That is a 4 KB pixel buffer at 32 bpp plus the
+  `0x120`-byte `RenderSurface` and the `Graphic` object; the total size was not
+  measured.
+- The tables are only ever added to. They are cleared in `~ClientMagicSystem`,
+  but not by `OnEndCharacterSession` (11 bytes) or on relog.
+
+Two independent audits found this. It is bounded by the number of distinct
+spells and components ever displayed, typically a few MB: unreclaimable memory
+rather than growth.
 
 **`lost_cell_table`** — `GetLostCell` allocates a `CLostCell` (309712); the only
 removal is `InitObjCell` (309759–309785), which fires only when that specific
@@ -961,7 +1090,8 @@ deploying against a server you do not.
 - That `~ACCWeenieObject` (437260–437300) contains no reference to icon or
   stamper state.
 - `m_bIsThrashable` defaults to 0 (131482), is set at only four sites, and is
-  required by both purge paths (131206, 131609).
+  required by both periodic purge paths (131206, 131609). The device-reset
+  `PurgeResources` does not test it (§4, added 2026-11-28).
 
 **Corroborated independently by two separate audits:** the `DestroyObjects`
 slot-1 omission.
@@ -1001,3 +1131,20 @@ crash/corruption risk rather than a leak, and it deserves its own targeted check
   property of the DAT records, not the binary.
 - Whether the shared prefetch context drains during sustained exploration (§5).
   This is the one place worth instrumenting a live client.
+
+---
+
+**Second verification pass (2026-11-28).** Every claim in this report was
+re-checked against both binaries by an independent pass. Corrections are marked
+inline with "(Corrected 2026-11-28)" or a **Correction (2026-11-28)** block, and
+additions are marked "(Added 2026-11-28)". The substantive changes:
+
+- **The six-byte palette patch is unsafe** on the hot teardown path, so the
+  15-byte fix is required.
+- **The global-palette double delete is dead code.**
+- **Leak 6 is not a leak.**
+- **Leak 5's verdict stands**, on corrected reasoning.
+- **DAT freelists retain full payloads.**
+
+The full record, including what was and was not independently re-checked, is in
+`VERIFICATION-2026-11-28.md` at the repository root.

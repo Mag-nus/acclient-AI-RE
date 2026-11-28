@@ -134,8 +134,8 @@ constructor passes **the same 32-bit seed as all three ISAAC init words**
 **Only the 4-byte checksum is ever encrypted.** `ReceiverData::Encrypt` /
 `Decrypt` has exactly three call sites, all with length 4: acclient.c:372062
 (receive path decrypt), 374446 (`FlowQueue::EncryptChecksum`), and **375159**
-(the send path in `FlowQueue::TransmitData`). No other `CryptoSystem::EncryptData`
-caller exists. Payloads are plaintext.
+(the send path in `FlowQueue::TransmitNewPackets`). No other
+`CryptoSystem::EncryptData` caller exists. Payloads are plaintext.
 
 The AVL `m_SeqIDsWeNAKed` stores each packet's **crypto key** alongside its
 seqID, so a retransmit decrypts with the original key rather than the next word
@@ -172,16 +172,23 @@ fragment is 464 bytes.
 `blobID` bit assignments: bit 63 ephemeral (acclient.c:467810); bits 56–60
 ordering type, mask `0x1F00000000000000` (467816); bits 32–47 the ordering stamp
 (467860–467873); sequence mask `0x00FF0000FFFFFFFF` (467822). The bits-48–55
-"server ID" reading follows from the `0x00FF0000` half of that mask —
+"server ID" reading follows from the `0x00FF0000` half of that mask.
 `MakeInitialSequenceID` (467831) and `MakeNetBlobID` (467837) both decompile
-degenerately and do **not** independently establish it. Treat it as inference.
+degenerately, because IDA drops the `edx` half of the 64-bit return, but the
+binary settles it: `MakeInitialSequenceID(_serverID)` (`0x5AA340`) returns
+`(_serverID & 0xFF) << 48` with a zero sequence, and `MakeNetBlobID`
+(`0x5AA370`) ORs the `u16` stamp into bits 32–47. (Corrected 2026-11-28: this
+was previously flagged as inference.)
 
 `Proto_UI::SendBlob` (acclient.c:373866, 373868) stamps `0x23000000` or
 `0x03000000`, chosen by queue: **queues 4, 5, and 8** get `0x23……` and go to the
 logon receiver; everything else gets `0x03……` and goes to the current server
-(acclient.c:373859). The field names `logonRecID_` / `currServerRecID_` are
-inferred from the `receivers_[452]` / `[454]` offsets against the `ClientNet`
-layout (acclient.h:35170–35171); they are not literally in the decompilation.
+(acclient.c:373859). In `SendBlob` the two fields appear only as the
+`receivers_[452]` / `[454]` offsets, which the `ClientNet` layout
+(acclient.h:35170–35171) resolves to `logonRecID_` / `currServerRecID_`;
+elsewhere the decompilation names them directly (11 and 9 occurrences, e.g.
+373308–373309). (Corrected 2026-11-28: an earlier version said the names were
+not literally in the decompilation.)
 
 ### The `Indicator` engine
 
@@ -231,6 +238,16 @@ updates are discarded before reassembly begins. Entries are collected by
 `FlushTimedOutEphInfo`, rate-limited to once every **5.0 s** (acclient.c:377868),
 driven from `RecipientData::UseTime` (374277 → 374292).
 
+**Half-assembled blobs never expire.** That sweep prunes only the
+`ArrivedEphInfo` table (`Indicator+0x28`); apart from completion and
+replacement, entries leave `waitingBlobs_` (`+0x8`) only through
+`Indicator::CleanupWaitingBlobs` (`0x54A580`), whose only caller is
+`~Indicator` (`0x54A79A`). If a fragment of a multi-fragment ephemeral blob is
+lost, the partial blob stays keyed on that sequence ID and, given the stamp
+comparison above, newer fragments for it are dropped at `0x54A6BB` until the
+connection's `Indicator` is destroyed; whether servers send multi-fragment
+ephemeral messages is unverified. (Added 2026-11-28.)
+
 ### Reassembly
 
 `NetBlob::ReceiveAddFragment` (acclient.c:377185–377232) allocates
@@ -268,6 +285,12 @@ registered.
 (acclient.c:310957) is the call site used by `HandleOrderingForBlob`. **There is
 no `TSSend`** anywhere in either decompilation.
 
+In `TSRECV_BLOCK` mode, held blobs are force-released only on the out-of-order
+path of `TSRecv::AddEntryBlocking` (`0x5B00F0`): when another out-of-order blob
+arrives while ≥ 20 are blocked and more than 300 s (the double at `0x7ACF80`)
+have passed since the first was blocked (test at `0x5B018B`). (Added
+2026-11-28.)
+
 ---
 
 ## 3b. Independent corroboration of the opcode assignments
@@ -294,6 +317,13 @@ Turbine Chat used a separate TCP service; §8 corrected that to a tunnel over th
 normal UDP link. The reference listing the same opcode in **both** the
 client-to-server and server-to-client message enums is exactly what a tunnelled
 bidirectional channel looks like, and settles the point.
+
+**Where the reference disagrees with the binary.**
+`CM_Character::Event_RemovePlayerPermission` sends **`0x21A`** (the opcode store
+at `0x6A2D39`); ACProtocol lists `Character_RemovePlayerPermission` as `0x220`,
+which nothing in the client sends. ACProtocol also has no entry for `0xF649`
+TurnTo. The other 155 outbound opcodes (§5) all appear in its `GameAction`
+enum. (Added 2026-11-28.)
 
 > **Caveat when using that reference.** Its `Property*` enums write values with
 > an `0x` prefix but **decimal digits** — `value="0x390"` means property 390,
@@ -394,7 +424,10 @@ Envelopes are stripped first: `WOrderHdr::UnPack` (acclient.c:713868) expects
 | `0x314` / `0x315` | contract trackers |
 | `0xEA60` (60000) | `CM_Admin::DispatchUI_Environs` |
 
-Direct messages: `0xF630` rent, `0xF643` CharGenVerificationResponse, `0xF651`
+Direct messages: `0xF630` rent (corrected 2026-11-28: a no-op in 2013 — its
+handler unpacks a string and calls `0x508950`, a bare `ret 4` that the decompiler
+labels `RecvNotice_UpdateRentPayment` but that 140 PDB names share), `0xF643`
+CharGenVerificationResponse, `0xF651`
 SubscriptionExpiration, `0xF653` LogOff, `0xF655` CharacterDelete, `0xF658`
 CharacterSet, `0xF659` CharacterError, `0xF7C1` AccountBanned, `0xF7CA` /
 `0xF7CB` admin data, `0xF7DC` AccountBooted, `0xF7DF` EnterGame_ServerReady,
@@ -414,21 +447,29 @@ one per event.
 callers.
 
 All 157 outbound opcodes were extracted mechanically and cross-read in the third
-pass; the table below is complete for the groups shown.
+pass; the table below lists all of them.
+
+> **Correction (2026-11-28).** This table previously listed 112 of the 157
+> senders while claiming to be complete for the groups shown. The 45 missing
+> ones, re-derived from the 157 `UICounterFailedSend` callers with each opcode
+> taken from the dword stored after `OrderHdr::Pack`, are added after
+> "*added:*" in each row; the Game and Admin rows are new.
 
 | Group | Opcodes |
 |---|---|
 | Combat | `0x08` TargetedMelee, `0x0A` TargetedMissile, `0x53` ChangeCombatMode, `0x1B7` CancelAttack, `0x1BF` QueryHealth |
 | Magic | `0x48` CastUntargeted, `0x4A` CastTargeted, `0x1A8` RemoveSpell |
 | Inventory | `0x19` PutItemInContainer, `0x1A` GetAndWield, `0x1B` Drop, `0x35`/`0x36` UseWithTarget/Use, `0x54`–`0x56` stack merge/split, `0xCD` Give, `0x195` NoLongerViewingContents, `0x19B` SplitToWield, `0x27D` CreateTinkeringTool |
-| Character | `0xA1` LoginCompleteNotification, `0x05` PlayerOptionChanged, `0x1A1` CharacterOptions, `0x1E9` RequestPing, `0x275` ConfirmationResponse, `0x63`/`0x26`/`0x27`/`0x28D` teleport to lifestone / **PKL arena** / **PK arena** / marketplace, `0x278` TeleToMansion, `0x279` Suicide, `0x311` FinishBarber |
-| Communication | `0x15` Talk, `0x32` TalkDirect, `0x5D` TalkDirectByName, `0x1DF`/`0x1E1` Emote/SoulEmote, `0x145`–`0x149` channel ops, `0x58`/`0x59`/`0x5B` squelch |
+| Character | `0xA1` LoginCompleteNotification, `0x05` PlayerOptionChanged, `0x1A1` CharacterOptions, `0x1E9` RequestPing, `0x275` ConfirmationResponse, `0x63`/`0x26`/`0x27`/`0x28D` teleport to lifestone / **PKL arena** / **PK arena** / marketplace, `0x278` TeleToMansion, `0x279` Suicide, `0x311` FinishBarber; *added:* `0x140` AbuseLogRequest, `0x19C`/`0x19D` add/remove shortcut, `0x1C2` QueryAge, `0x1C4` QueryBirth, `0x1E3`/`0x1E4` add/remove spell favorite, `0x216`–`0x218` consent list clear/display/remove, `0x219`/`0x21A` add/remove player permission, `0x224` SetDesiredComponentLevel, `0x286` SpellbookFilter, `0x28F` EnterPKLite |
+| Communication | `0x15` Talk, `0x32` TalkDirect, `0x5D` TalkDirectByName, `0x1DF`/`0x1E1` Emote/SoulEmote, `0x145`–`0x149` channel ops, `0x58`/`0x59`/`0x5B` squelch; *added:* `0x0F`/`0x10` SetAFKMode/SetAFKMessage |
 | Trade | `0x1F6` Open, `0x1F7` Close, `0x1F8` AddTo, `0x1FA` Accept, `0x1FB` Decline, `0x204` Reset |
-| House | `0x21C` Buy, `0x21E` Query, `0x21F` Abandon, `0x221` Rent, `0x245`/`0x246` guest add/remove, `0x249` storage permission, `0x24A` boot guest, `0x24D` full guest list, `0x262` teleport, `0x270` ListAvailableHouses |
-| Allegiance | `0x1D` Swear, `0x1E` Break, `0x1F` UpdateRequest, `0x33` SetName, `0x3B` officer, `0x3F` lock action, `0x254`–`0x256` MOTD, `0x2A0` ChatBoot, `0x2A1`–`0x2A3` bans, `0x2A6`/`0x2A7` list/clear officers, `0x2AB` RecallHometown |
+| House | `0x21C` Buy, `0x21E` Query, `0x21F` Abandon, `0x221` Rent, `0x245`/`0x246` guest add/remove, `0x249` storage permission, `0x24A` boot guest, `0x24D` full guest list, `0x262` teleport, `0x270` ListAvailableHouses; *added:* `0x247` SetOpenHouseStatus, `0x24C`/`0x25C` remove/add all storage permission, `0x258` QueryLord, `0x25E` remove all permanent guests, `0x25F` BootEveryone, `0x266` SetHooksVisibility, `0x267`/`0x268` allegiance guest/storage permission |
+| Allegiance | `0x1D` Swear, `0x1E` Break, `0x1F` UpdateRequest, `0x33` SetName, `0x3B` officer, `0x3F` lock action, `0x254`–`0x256` MOTD, `0x2A0` ChatBoot, `0x2A1`–`0x2A3` bans, `0x2A6`/`0x2A7` list/clear officers, `0x2AB` RecallHometown; *added:* `0x30`/`0x31` query/clear name, `0x3C`–`0x3E` officer title set/list/clear, `0x40` SetApprovedVassal, `0x41` ChatGag, `0x42` HouseAction, `0x277` BreakAllegianceBoot, `0x27B` InfoRequest, `0x2A5` RemoveOfficer |
 | Fellowship | `0xA2` Create, `0xA3` Quit, `0xA4` Dismiss, `0xA5` Recruit, `0xA6` UpdateRequest, `0x290` AssignNewLeader, `0x291` ChangeOpenness |
-| Item / social / vendor / train | `0xC8` Appraise, `0x263` QueryItemMana, `0xAA`–`0xAE` book ops, `0xBF` SetInscription, `0x17`/`0x18` friend remove/add, `0x2C` SetDisplayTitle, `0x316` AbandonContract, `0x5F`/`0x60` Buy/Sell, `0x44`–`0x47` training |
+| Item / social / vendor / train | `0xC8` Appraise, `0x263` QueryItemMana, `0xAA`–`0xAE` book ops, `0xBF` SetInscription, `0x17`/`0x18` friend remove/add, `0x2C` SetDisplayTitle, `0x316` AbandonContract, `0x5F`/`0x60` Buy/Sell, `0x44`–`0x47` training; *added:* `0x25` ClearFriends |
 | Advocate | `0xD6` `CM_Advocate::Event_Teleport` |
+| Game (*added*) | `0x269` Join, `0x26A` Quit, `0x26B` Move, `0x26D` MovePass, `0x26E` Stalemate |
+| Admin (*added*) | `0x2AF` QueryPluginListResponse, `0x2B2` QueryPluginResponse |
 | Movement (still `0xF7B1`-wrapped) | `0xF61B` Jump, `0xF61C` MoveToState, `0xF61E` DoMovementCommand, `0xF649` TurnTo, `0xF661` StopMovementCommand, `0xF752` AutonomyLevel, `0xF753` AutonomousPosition, `0xF7C9` Jump_NonAutonomous |
 
 `Proto_UI` direct sends bypass the wrapper and the UI counter entirely
@@ -455,6 +496,13 @@ count in the high 16 bits and the element count in the low 16 of one `u32`. Both
 are then checked against `0x10000` — a **dead check**, since a `u32 >> 16` and a
 `u16` are ≤ 0xFFFF by construction.
 
+Motion payloads send commands as `u16` ordinals mapped through `command_ids[]`
+(`RawMotionState::UnPack`, `InterpretedMotionState::UnPack`,
+`MovementManager::unpack_movement`; tables `0x7C73E8` / `0x7C7D38`), and
+11.6096 shifted those tables from ordinal `0x10F`, so such ordinals decode to
+different commands there — see `13-client-differences-2013-vs-2015.md`. (Added
+2026-11-28.)
+
 `InArchiveVersionStack` (acclient.h:43833) belongs to the DBObj/DAT layer, not the
 packet path.
 
@@ -464,9 +512,12 @@ packet path.
 
 ### Authentication
 
-`NetAuthenticator::m_dwAuthType` takes three values, from exactly three
-`SetToAuthType` sites: **1** plain account (acclient.c:77293), **2** account plus
-VG password (62594), **`0x40000002`** GLS ticket (62606).
+`NetAuthenticator::m_dwAuthType` takes three values, from three source-level
+`SetToAuthType` sites but only two `call` instructions, because
+`gmClient::InitAuth` merges its two branches into one call at `0x403140`: **1**
+plain account (acclient.c:77293; call at `0x411280`), **2** account plus VG
+password (62594), **`0x40000002`** GLS ticket (62606). (Corrected 2026-11-28:
+previously "exactly three sites".)
 
 `m_dwAuthFlags` is only ever written as 0 (acclient.c:367957). The read side for
 bit `0x2`, which would append `m_AccountToLogonAs`, is at **acclient.c:368108** —
@@ -585,6 +636,11 @@ identically in the 6.95 decompilation (368631) and the 2015 11.6096 build
 
 (Note the enum `{fe_tcp, be_tcp, fe_udp}` at acclient.h:4871–4873 — a
 configuration enum with no TCP code behind it.)
+
+`WININET.dll` does occur once as a string (`0x807F08`, beside the import-table
+DLL names), but it is not one of the 18 DLLs in the import directory and no
+dword in the image points at it, so it is an orphan; see `08-client-core.md` on
+the dead-stripped `WinInetAsyncHttpClient`. (Added 2026-11-28.)
 
 `CCommunicationSystem` (acclient.h:41458) holds
 `m_TurbineChatDllName = "chatclient.dll"` (acclient.c:389823).

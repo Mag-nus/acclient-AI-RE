@@ -21,11 +21,15 @@ Both executables are present, so the two builds were compared byte for byte,
 using the PE relocation table and real instruction boundaries to mask the
 operands that necessarily differ between builds.
 
-**Over 99.5% of functions are byte-for-byte identical. Only 46 changed.**
+**Over 99.5% of functions of 32 bytes or more are byte-for-byte identical. Only 46
+changed.** Below 32 bytes, 117 pairs of per-`.obj` data-rate initializers also
+changed; they are inert in the client (that document's §7).
 
 Cryptography (27 functions), the DAT container and cache layer (292), rendering
 (265), the UI framework (710), object maintenance (116) and audio (47) have
-**zero** changed functions between the builds. Physics has three, all in
+**zero** changed functions between the builds. The per-area totals are
+approximate; they do not reproduce under a single counting rule (doc 13 §3).
+The zero-changed result does reproduce. Physics has three, all in
 `CMotionInterp` and all about when a jump is permitted; the network layer has
 two, one of them the message dispatcher gaining two opcodes. Where a 2013
 document describes an algorithm, a structure layout, a protocol or a file format,
@@ -38,7 +42,8 @@ that defaults on, two new network opcodes, six new emote types and four new
 motion commands. The second is **raised capacity limits**: friend and squelch
 lists 50 → 100, house guest table 64 → 128 buckets, a new 256-character outgoing
 chat cap, and an allegiance node count widened from signed 16-bit to unsigned
-32-bit with a new 40,000-member ceiling — which incidentally fixes a real bug
+32-bit with a new ceiling of 40,000 (the check runs before the increment, so
+40,001 nodes) — which incidentally fixes a real bug
 where a hierarchy of 32,768–65,535 members unpacked as **zero**.
 
 All 46 are listed in
@@ -52,9 +57,9 @@ the builds, and both have been applied to the 2013 document.
 
 **One warning worth reading before you rely on any 2013 constant:** three
 commands were inserted at ordinal `0x10F`, so **136 of the 407 shared command IDs
-shifted by +3** — across both the `0x09xxxxxx` action namespace and the
-`0x10xxxxxx` motion namespace, starting at `NextMonster` (`0x0900010F` →
-`0x09000112`). That is the only constant in the entire comparison that silently
+shifted by +3** — across six high bytes (`0x09`, `0x10`, `0x13`, `0x40`, `0x43`,
+`0x80`), not just the `0x09xxxxxx` action and `0x10xxxxxx` motion namespaces,
+starting at `NextMonster` (`0x0900010F` → `0x09000112`). That is the only constant in the entire comparison that silently
 changed meaning rather than simply being added.
 
 ## Source material in this folder
@@ -81,7 +86,14 @@ and several landed on the wrong function. Confirmed mis-ports found so far:
 - `CM_Magic::DispatchUI_PurgeBadEnchantments` at `0x006A5790` — actually the new
   opcode-`0x318` string dispatcher
 - `CLogonHeader::HandshakeWireData::~HandshakeWireData` — stands in for a
-  `PStringBase` destructor throughout `ChannelSystem::GetChannelID`
+  `PStringBase` destructor throughout `ChannelSystem::GetChannelID`. (Corrected
+  2026-11-28: this one is not a mis-port. The 11.4186 PDB itself folds it with
+  `AC1Legacy::PStringBase<char>::~PStringBase` at `0x005AAA80`, so it is a
+  legitimate COMDAT alias.)
+- `CM_Communication::DispatchUI_TransientString` at `0x006A56F0` — actually the
+  new opcode-`0x317` dispatcher (added 2026-11-28)
+- `PlayerModule::DisplayAge` at `0x005D47D0` — actually `DisplayDateOfBirth`
+  (`options2_ >> 1 & 1`) (added 2026-11-28)
 
 When a name in that file implies behaviour that surprises you, check the address
 against `../acclient.c` or the binary before believing it.

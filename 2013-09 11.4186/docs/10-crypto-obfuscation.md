@@ -254,7 +254,8 @@ Wire gating is `header_ & 0x2`; internally `npfChecksumEncrypted = 0x1` in
 ### 2.5 Diffie-Hellman: parameters present, implementation absent
 
 The parameters are real, hardcoded, and 256-bit
-(`ClientNet::Init`, acclient.c:373513–373534):
+(`SharedNet::SharedNet`, acclient.c:373513–373534; the `PortalDH::Init` call is
+at `0x545F7C`):
 
 ```
 shared_base  = 0xdd80c2e508b630998076a9f7319c930d954f2866f53932baa2938467f25ed069
@@ -362,10 +363,15 @@ bit  63      ephemeral flag
 `0x00FF0000FFFFFFFF`; `LHSNewerOrderingStamp` is a wrapping 16-bit comparison
 with threshold `0x7FFF`. No XOR, no hash.
 
-Two caveats, both flagged as partly inferred: the `stamp << 32` term in
-`MakeNetBlobID` is not visible because IDA drops the `edx` half of the 64-bit
-return; and `MakeInitialSequenceID` (467826) as decompiled returns 0 on every
-path, which is either the same truncation issue or a genuine stub.
+Two caveats in the decompilation, both closed by the binary. The `stamp << 32`
+term in `MakeNetBlobID` is not visible because IDA drops the `edx` half of the
+64-bit return, but at `0x5AA3AA` the `u16` stamp is OR'd into the high dword
+(bits 32–47) together with `eventType & 0xFF00000000000000` and
+`sequenceID & 0x00FF0000FFFFFFFF`. `MakeInitialSequenceID` (467826), which as
+decompiled returns 0 on every path, is the same truncation and not a stub:
+`0x5AA340` returns `(_serverID & 0xFF) << 48` in `edx:eax`, and its only caller,
+`PacketController::PacketController` (`0x5417FB`), passes 0. (Corrected
+2026-11-28: both were previously flagged as partly inferred.)
 
 ---
 
@@ -745,11 +751,16 @@ This is one member of a family sharing the "spine" constants
 
 | Use | Line | `K` |
 |---|---|---|
-| `CLandBlock::get_land_scenery` — object cull vs. `freq` | 352659–352669 | `23399` |
+| `CLandBlock::get_land_scenes` — object cull vs. `freq` | 352659–352669 | `k + 23399` |
 | `ObjectDesc::ScaleObj` — object scale, via `pow(max/min, H)*min` | 351370 | `k + 32593` |
 | `ObjectDesc::Place` — X displacement | 462619 | `iq + 45773` |
 | `ObjectDesc::Place` — Y displacement | 462626 | `iq + 72719` |
 | `ObjectDesc::GetObjFrame` — heading | 462670 | `k + 63127` |
+
+(Corrected 2026-11-28: the cull row's `K` was given as a constant `23399`. It is
+`23399 + k` for scene object `k`: `imul 0x5B67` at `0x5306DE` sets it up, and
+each loop iteration adds one more `0x5111BFEF*y*x + 0x70892FB7` at `0x530967`.
+The function is `CLandBlock::get_land_scenes`.)
 
 **Family B** — `0x6C1AC587*y − x*(M*y + 0x421BE3BD) + C`:
 
@@ -764,7 +775,7 @@ This is one member of a family sharing the "spine" constants
 | Use | Line | `M` | `C` |
 |---|---|---|---|
 | `ConstructPolygons` — `SWtoNEcut` (above) | 354046 | `0x0CCAC033` | `−0x519B8F25` |
-| `get_land_scenery` — which scene of `SceneCount` | 352640 | `0x2A7F2B89` | `+0x7F8CDA01` |
+| `get_land_scenes` — which scene of `SceneCount` | 352640 | `0x2A7F2B89` | `+0x7F8CDA01` |
 
 **Family D** — 1-D on the terrain pcode: `0x523AA99E*pcode − 0x51C9E74A`, then
 `floor(H * 2⁻³² * count)` — `TexMerge::FindRoadAlpha` (304712) and
@@ -873,13 +884,18 @@ Ordinary, no concealment intent, but catalogued for completeness.
 
 ### 5.1 zlib on DAT records
 
-`DiskController::Decompress` (647367) / `AttemptToCompress` (647114). Level is
+`DiskController::Decompress` (647367) / `AttemptToCompress` (647114), which call
+zlib1.dll's `uncompress` / `compress2` (at `0x670B17` / `0x670700`). Level is
 hardcoded **9** (647154). On-disk layout of a compressed record:
 
 ```
 [0..3]  uint32 uncompressedSize
-[4..]   raw zlib deflate stream
+[4..]   zlib stream (RFC 1950: header, deflate data, Adler-32 trailer)
 ```
+
+(Corrected 2026-11-28: this said "raw zlib deflate stream". `compress2` and
+`uncompress` use the zlib wrapper, so every compressed record carries an
+Adler-32 that `uncompress` verifies.)
 
 Guards are asymmetric by one byte: decompress requires payload `>= 0x10`,
 compress requires `> 0x10`. `destLen` is set to `payload - 4`, so a record can
@@ -978,12 +994,16 @@ linked (PDB module 113, from `d:\ac2_sdk\dxsdk\9.0\lib\x86\d3dx9.lib`). But none
 of it is live: the table has **zero relocated references anywhere in the image**
 and `crc32.obj` contributed **zero procedures** — it is dead COMDAT data pulled
 in by `d3dx9.lib`, never called. (`0x04C11DB7` and `0x82F63B78` are genuinely
-absent.) zlib is present in **raw-deflate form only** (no gzip wrapper), so no
-CRC is computed on any DAT record either. What is there instead is third-party
-and DAT-local: `d3dx_adler32` (567233 — stock zlib,
-`BASE = 65521`, `NMAX = 5552`, 16-way unrolled) and deflate's rolling string hash
+absent.) DAT records go through zlib1.dll's `compress2` / `uncompress` (its only
+two imports), i.e. the zlib wrapper, so each compressed record carries an
+Adler-32 that `uncompress` verifies: no gzip wrapper and no CRC, but not
+unchecked (§5.1). The statically linked zlib code is D3DX-internal, from
+`d3dx9.lib` like `crc32.obj`, and not on the DAT path: `d3dx_adler32` (567233 —
+stock zlib, `BASE = 65521`, `NMAX = 5552`, 16-way unrolled; its only caller is
+D3DX's `fill_window`) and deflate's rolling string hash
 `ins_h = ((ins_h << hash_shift) ^ next_byte) & hash_mask` (556538 and four
-sibling sites).
+sibling sites). (Corrected 2026-11-28: this said DAT zlib was raw deflate and
+called these two DAT-local.)
 
 **No XOR-with-constant expressions anywhere in the file.** A sweep for
 `^ 0x<const>` returns zero matches; all 33 `^=` sites are the Hex-Rays bitfield
@@ -1019,8 +1039,8 @@ compound letter groups.
 **String tables are plaintext UTF-16LE** (`StringTableString::Serialize` 109419
 → `Serializer::SerializeBytes` 61151, a bare `qmemcpy`).
 
-**No compression on the network path.** zlib is linked but its only call sites
-are the two DAT functions. The `pfnUncompressedSendLogger` /
+**No compression on the network path.** zlib1.dll is imported but its only call
+sites are the two DAT functions. The `pfnUncompressedSendLogger` /
 `pfnUncompressedRecvLogger` hooks are set to 0 at both init sites (78864–78865,
 373509–373510) and are dead.
 
@@ -1077,17 +1097,26 @@ all three call sites; the DH parameters.
 - That the GLS ticket registry value is written by the launcher, not the client.
   `RegSetValueExA` *is* imported (slot `0x792004`) and *is* called, but only from
   `TurbineDwExceptionFilter::...::SetRegistryKeysForWatson` (acclient.c:719366,
-  719375) — a function that has no rel32 callers and sits just before the dead
-  `DwExceptionFilter` code cave, so it is itself never reached. No live path in
-  the client writes the GLS ticket key.
+  719375) — whose only caller (`0x6B5B80`) is inside the dead `DwExceptionFilter`
+  code cave, so it is itself never reached. `DwExceptionFilter` is installed only
+  when `TurnOnDwExceptionHandler`'s constructor gets a nonzero first argument,
+  and its only construction (`0x723F6C`) passes 0. (Corrected 2026-11-28: this
+  said the function had no rel32 callers.) No live path in the client writes the
+  GLS ticket key.
 - The `stamp << 32` term in `MakeNetBlobID`, and whether
   `MakeInitialSequenceID` is a stub — both obscured by IDA dropping the `edx`
-  half of a 64-bit return.
+  half of a 64-bit return. (Resolved 2026-11-28 from the binary: the stamp term
+  is there and `MakeInitialSequenceID` is not a stub; see §2.8.)
 - The school-number to school-name pairing (War/Life/Item/Creature/Void); only
   the numeric `_school → property` mapping is in the decompilation.
 
-**Unresolved:** `randinit`'s `bUseSeed == false` branch (630058–630068) performs
-one `mix()` and writes only `randmem[4..11]`, which is not the reference loop.
-Both other decompilations agree. The branch is dead — every call site passes 1 —
-so it never executes, and I have not established whether it is a compiler
-artifact or a decompiler failure to recover a loop.
+**Formerly unresolved:** `randinit`'s `bUseSeed == false` branch (630058–630068)
+performs one `mix()` and writes only `randmem[4..11]`, which is not the reference
+loop. Both other decompilations agree. The branch is dead — every call site
+passes 1 — so it never executes. Whether it was a compiler artifact or a
+decompiler failure to recover a loop was left open; the binary settles it: the
+branch at `0x65FA90` is straight-line code, one `mix` call through
+vtable `+0x10` and then eight stores to `randmem + 0x10 … +0x2C`, with no loop,
+so this is what the compiled code does, not a decompiler failure. Both callers
+(the constructor at `0x65F851`, the dead `srand` at `0x65F7BA`) push 1. (Added
+2026-11-28.)
