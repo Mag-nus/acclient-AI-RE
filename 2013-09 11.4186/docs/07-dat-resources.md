@@ -505,6 +505,14 @@ plus **51 slack** (`size_l / (iBlockSize_ − 4) + 51` at 647189), then either
 `BTree::Try_Delete_Oldest` (647197) if not. (Corrected 2026-11-28: with the LRU
 disabled, that second arm frees nothing; see §8.)
 
+**Possible hang.** The loop (`0x006707B3`–`0x006707D7`) re-tests only the
+free-block count at `+0x71C`. It ignores the return value of both `ExpandFile`
+(`0x006740A0`) and `Try_Delete_Oldest` (`0x00673BD0`). Every dat is opened
+expandable, so in practice it calls `ExpandFile`. If that fails (disk full, a
+file-size limit or similar), or a dat is ever opened non-expandable
+with the LRU dead, nothing changes and `CheckRoom` spins forever. Static analysis
+only; not observed. (Added 2026-11-28.)
+
 `CLBlockAllocator::Store_Data` (650531) consumes the free chain and only commits
 `firstFree_` / `iFreeBlocks_` (plus a 0x50-byte header rewrite at offset 320)
 once it reaches the last block. `DeleteBlocks` (650406) re-tags each freed link

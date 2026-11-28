@@ -11,7 +11,7 @@ Target: acclient.exe 11.4186 (September 2013). Line references are into
 > point at the proving line.
 >
 > **On property names**: the client has no property-ID enum. Names like
-> "enlightenment" or "vitality" are inferences from call context and outside
+> "vitality" are inferences from call context and outside
 > knowledge, not from the binary. Only `0x18` and `0x1E` have in-binary
 > corroboration. They are marked below.
 
@@ -57,8 +57,10 @@ and `object_destruction_queue`.
 
 Creation: `SmartBox::HandleCreateObject` (acclient.c:145881) →
 `ACCObjectMaint::CreateObject` (391856), which recycles or builds both halves,
-applies the WeenieDesc via `SetWeenieDesc` (391179), cross-links them, and for
-the player runs `init_player` and `enter_world`.
+applies the WeenieDesc via `SetWeenieDesc` (391179), and cross-links them. After
+`CreateObject` returns, `HandleCreateObject` itself runs `init_player` (145965)
+for the player and `enter_world` (145981/145993). (Corrected 2026-11-28: these
+were previously attributed to `CreateObject`.)
 
 If `set_description` fails (for example, a missing motion table), `CreateObject`
 skips `AddObject` (`je` at `0x5589F9`; the 2015 function is `0x5594B0`) but still

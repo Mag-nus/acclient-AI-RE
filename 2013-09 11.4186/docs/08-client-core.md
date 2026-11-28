@@ -33,8 +33,13 @@ which does:
 9. `ConstructClassObjectEx<Client, Interface>(&Client_ClassType)`
    (acclient.c:60894) creates the singleton `gmClient`.
 
-Then virtual `ParseCommandLine`, `Init("Asheron's Call", lang=1, region=1)`,
-`Run`, and `ClientMain::ClientCleanUp` (acclient.c:60873).
+Then virtual `ArgumentParser::ParseArgs`, `Init("Asheron's Call", lang=1, region=1)`,
+`Run`, and `ClientMain::ClientCleanUp` (acclient.c:60873). The argument parsing
+is `call [edx+0x10]` at `0x0040152A` on the `ArgumentParser` sub-object at
+`Client+4` (vtable `0x00794CF8`), and slot `+0x10` is `ParseArgs`
+(`0x00409850`). `ParseCommandLine` sits at `+0x14` and has no caller. (Corrected
+2026-11-28: this previously said `ParseCommandLine`; doc 14 §4 already had it
+right.)
 
 ### Command-line switches
 
@@ -220,6 +225,14 @@ So the per-frame chain is **`Client::UseTime` → `CLCache::UseTime` →
 reply-queue drain documented in `07-dat-resources.md` §7 gets its tick
 (`while (GetTickCount() - v2 < 0x19)` in `ThreadedCache::UseTime`,
 acclient.c:654301).
+
+The frame actually enters one level higher. `gmClient::UseTime` (`0x004017B0`,
+vtable `+0x30`) first calls `UIQueueManager::UseTime` (`0x0055D330`, through the
+manager at `gmClient+0x118`, `call [eax+0x20]` at `0x004017BB`), which drains
+`netQueues_[9]`. It then tail-jumps to `Client::UseTime` (`jmp 0x00411C40` at
+`0x004017C1`). So queue-9 UI events are dispatched before `Timer::update_time`
+and before that frame's network receive. (Added 2026-11-28; doc 00's diagram was
+corrected the same way.)
 
 ### Why this transfers to 11.4186
 
@@ -488,7 +501,11 @@ methods) and 0x559E50 (seven), both returning `0x80004005`; the split is just
 `DecrementBusyCount`, `SetSelectedStackCount`, `GetChatState`, five of the six
 `TradeWindow_*`, and all six `SalvagePanel_*`. `GetIsOutdoors` (slot 26,
 0x559F70) is inert as well: `mov eax,0x80004001; ret 8`, i.e. `E_NOTIMPL`.
-(Added 2026-11-28.)
+(Added 2026-11-28.) So is `IssueChatBarCommand` (slot 4, 0x559B90). It is not
+folded, but its whole body is `push ebp; mov ebp,esp; mov eax,0x80004005; pop ebp;
+ret 0xC`, an unconditional `E_FAIL`. **That makes 18 inert slots of the 52** (16
+folded `E_FAIL` + `IssueChatBarCommand` + `GetIsOutdoors`). A plugin cannot
+issue chat-bar commands through this interface. (Added 2026-11-28.)
 
 `TradeWindow_Clear` (0x55A0C0, acclient.c:393313) is **real** — it calls
 `CM_Trade::Event_ResetTrade()`.
@@ -836,9 +853,11 @@ every "is this really function X" and "how big is it" question instantly.
 **Correction to an earlier draft: the PDB *does* carry line information** —
 roughly 1.83 MB of C11 line records across the module streams, plus **730
 distinct `.cpp` source paths** under `d:\ac1_sep13\src\…`, `d:\ac1_sep13\portal\…`,
-`d:\ac1_sep13\ac\…`, `d:\core\core_dev\src\…`, and `d:\ac2_sdk\…` (Corrected
+`d:\ac1_sep13\ac\…` and `d:\core\core_dev\src\…` (Corrected
 2026-11-28: the `\portal` and `\ac` roots, 214 and 134 of the paths, were
-missing). VA→`file:line` resolution is therefore available, which is a
+missing, and `d:\ac2_sdk\…` was listed in error. No `.cpp` path lies under it;
+it contributes only SDK headers (60 `.h`, 14 `.inl`), 7 `.c` paths and the
+prebuilt `.lib` paths). VA→`file:line` resolution is therefore available, which is a
 materially more capable artifact than earlier drafts assumed.
 
 Also note the 16,232 figure is the `S_GPROC32` (global) count; there are a
@@ -865,7 +884,13 @@ static library:
   and linked as `turbinecore.lib` (the 50 objs listed below) and
   `turbineperfmon.lib` (4). (Added 2026-11-28.)
 
-Third-party: `turbinecore.lib` (50 objs), `d3dx9.lib` (162), `unicoWS.lib` (60),
+Turbine's own, but prebuilt: `turbinecore.lib` (50 objs) and
+`turbineperfmon.lib` (4) are the CORE layer above. They are linked from
+`d:\ac2_sdk\Turbine\CoreSDK\2.0\lib\retail\` but compiled from
+`d:\core\core_dev\`. (Corrected 2026-11-28: `turbinecore.lib` was listed as
+third-party.)
+
+Third-party: `d3dx9.lib` (162), `unicoWS.lib` (60),
 `ijl15l.lib` (33 — Intel JPEG Library), `MSVCRT.lib` (29), plus the DirectShow
 `renbase.obj`.
 

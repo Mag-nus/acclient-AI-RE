@@ -60,7 +60,7 @@ One argument, **`usemem`, does nothing at all** — see §5.
 | `glsticket` | no (flag) | `Tells the client to use GLS authentication.` |
 | `glsticketdirect` | yes | `<ticket> : Raw GLS ticket data.` |
 | `zoneticket` | yes | `<string>: Specify ticket data.` |
-| `migrationurl` | yes | `<name> : Location of the account migration server` |
+| `migrationurl` | yes, but not enforced (see §4) | `<name> : Location of the account migration server` |
 | `vgpassword` | yes | `<pw> : Vanguard pw.` |
 
 ---
@@ -162,7 +162,66 @@ constant bool) and `0x82` (`sscanf` `%d`, reduced to a bool). Any other code
 falls to the default and is left to the `Client` / `gmClient` override. The
 values registered in this binary are `0x01`, `0x02`, `0x03`, `0x11`, `0x22`,
 `0x32` and `0x3A`, so the flags are `0x01` (`glsticket`) and `0x11` (`usemem`),
-and `0x03` (`rodat`) takes an optional value. No registered argument reaches a
+and `0x03` (`rodat`) takes an optional value. `0x3A` (`migrationurl`) is traced below.
+
+**`0x3A`, traced (2026-11-28).** `ParseArgs` (`0x0040A0A0`) tests the arity
+nibble for *equality* with 3, 2 and 1, never as bits, so `0xA` gets none of
+those behaviours. Its handling, step by step (11.4186 addresses; the function
+is unchanged in 11.6096):
+
+1. **The switch itself.** Only nibble 1 is evaluated on the spot
+   (`cmp cl,1` at `0x0040A327` → `call [edx+0x3C]`). `0xA` takes the exit at
+   `0x0040A32A` and becomes the *pending* argument (`idxArgs`).
+2. **Next token is not a switch.** The token goes to the value path at
+   `0x0040A3DB`. Only nibble 2 rejects an empty token there (`cmp dl,2` at
+   `0x0040A450`); `0xA` goes straight to `ArgumentParser::EvaluateCommandLineArg`
+   (vtable `+0x40`, `0x004095B0`) with the token. So the value **is** consumed.
+3. **Next token is another switch.** Nibble 3 would be evaluated with an empty
+   value and the switch re-read (`0x0040A1C2`). Nibble 2 would take the switch
+   text as its value (`0x0040A246`). `0xA` matches neither, so the new switch
+   simply replaces it as the pending argument. **`-migrationurl` followed
+   directly by another switch is silently discarded**: no error, and the
+   default is kept.
+4. **`-migrationurl` is the last token.** The loop runs one extra pass with an
+   empty token (`cmp m_CurArg,m_argc; jle` at `0x0040A4FA`), and step 2 then
+   evaluates it with an **empty string**, no "requires parameter" error. That
+   *overwrites* the default.
+
+**Conversion.** `EvaluateCommandLineArg` (`0x004095B0`) gives `0x3A` its own
+branch (`cmp eax,0x32; je` / `cmp eax,0x3A; jne` at `0x004095BE`–`0x004095CA`).
+It is the only type stored as a **wide** string, assigned straight into
+`VariableToModify`. Every other type is narrowed and passed to
+`Client::EvaluateCommandLineArg` (`+0x3C`, `0x004124F0`). `0x3A` differs from
+`0x32` only in bit 3, and is the only wide-string type. Its arity nibble is
+`2 | 8`, and because `ParseArgs` tests for equality, the `8` stops it being
+treated as "value required".
+
+**Destination.** `gmClient::BuildCommandLineArgs` (`0x004028B0`) registers it as
+`AddCmd(0x3A, 0, "migrationurl", …, ebp+0x150)` at `0x00402B3F`. `ebp` is the
+`ArgumentParser` sub-object at `gmClient+4`: the function sits directly in that
+sub-object's vtable (`0x00792BF8` + `0x38`), with no adjustor thunk. So the
+target is `gmClient+0x154`, which is `m_wstrMigrationURL`; the constructor
+initialises it there at `0x004026F2`. `vgpassword` (`0x32`, short `v`) writes
+`ebp+0x154` = `gmClient+0x158` = `m_strVGPassword`.
+
+The decompiler assumes `this` is the full object, so it labels these two
+destinations `m_strGLSTicket` and `m_wstrMigrationURL`, one field early. That is
+the same off-by-4 as the `Client` fields in doc 08 §15.
+
+**Default.** The constructor sets `m_wstrMigrationURL` to
+`http://acbm.turbinegames.com/IISAcBillingMigration/IISAcBillingMigration.dll?ac1`
+(identical string in both builds).
+
+**Net effect.**
+
+| Command line | Result |
+|---|---|
+| `-migrationurl <url>` | sets the URL |
+| `-migrationurl` followed by another switch | ignored; the default stays |
+| `-migrationurl` as the last argument | clears the URL to empty |
+
+None of these cases reports an error. Who reads the URL afterwards was not
+traced. No registered argument reaches a
 `sscanf` case: `port` and `outport` (`0x22`) go through `strtol` base 0, and
 `debug` (`0x02`) through `strtoul(s, NULL, 0)` in `Client::EvaluateCommandLineArg`
 (`0x004125E9`), so hex values such as `0x200` are accepted. (Corrected

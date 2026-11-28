@@ -132,8 +132,9 @@ constructor passes **the same 32-bit seed as all three ISAAC init words**
 (acclient.c:630174).
 
 **Only the 4-byte checksum is ever encrypted.** `ReceiverData::Encrypt` /
-`Decrypt` has exactly three call sites, all with length 4: acclient.c:372062
-(receive path decrypt), 374446 (`FlowQueue::EncryptChecksum`), and **375159**
+`Decrypt` has exactly three call sites, all with length 4: acclient.c:372100
+(receive path decrypt, in `SharedNet::ProcessNewSeqNum` at 372062), 374455
+(in `FlowQueue::EncryptChecksum` at 374446), and **375159**
 (the send path in `FlowQueue::TransmitNewPackets`). No other
 `CryptoSystem::EncryptData` caller exists. Payloads are plaintext.
 
@@ -142,8 +143,14 @@ seqID, so a retransmit decrypts with the original key rather than the next word
 of the stream (acclient.c:372090–372100) — that is what keeps the ISAAC streams
 synchronized across loss.
 
-A Diffie-Hellman `PortalDH` / `NetKeyExch` (acclient.h:34600) is instantiated per
-connection, but the shared secret is not used for bulk encryption.
+A Diffie-Hellman `PortalDH` / `NetKeyExch` pair (acclient.h:34600) does the key
+exchange, but the shared secret is not used for bulk encryption. `PortalDH` is
+set up **once**: `PortalDH::Init` (`0x5B0250`) has a single caller, in
+`SharedNet::SharedNet` (`0x545F7C`). Only `NetKeyExch` is per connection: its
+constructor (`0x549990`) has a single caller, in
+`ClientNet::HandleConnectionRequest` (`0x545B63`). (Corrected 2026-11-28:
+previously said both were instantiated per connection. The two citations above
+were also corrected from the function signatures to the call lines.)
 
 ### Sequencing, NAK, retransmit
 
@@ -322,7 +329,9 @@ bidirectional channel looks like, and settles the point.
 `CM_Character::Event_RemovePlayerPermission` sends **`0x21A`** (the opcode store
 at `0x6A2D39`); ACProtocol lists `Character_RemovePlayerPermission` as `0x220`,
 which nothing in the client sends. ACProtocol also has no entry for `0xF649`
-TurnTo. The other 155 outbound opcodes (§5) all appear in its `GameAction`
+TurnTo, and it has the names of `0xAA` and `0xAC` swapped: the client's
+`Event_BookData` sends `0xAA` (`0x6A935A`) and `Event_BookAddPage` sends `0xAC`
+(`0x6A928A`). The other 155 outbound opcodes (§5) all appear in its `GameAction`
 enum. (Added 2026-11-28.)
 
 > **Caveat when using that reference.** Its `Property*` enums write values with

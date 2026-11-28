@@ -253,7 +253,9 @@ inserted code accumulates, and it is not monotonic: it starts at about `+0x360`,
 falls to `+0x1A0` and `+0xE0`, peaks at `+0x10B0` and ends at `+0xED0` (table
 below) — across 471 distinct step values. (Corrected 2026-11-28: this previously
 said the shift grows monotonically from `+0x360` to `+0x1000`.) Measured on the 7,540
-functions that match at a unique site, 98.4% of consecutive steps are
+functions that match at a unique site (a figure that does not reproduce:
+re-measurement on 2026-11-28 found about 9,750–9,800 unique-site matches at ≥ 32 B,
+depending on whether distinct bodies or PDB procs are counted), 98.4% of consecutive steps are
 non-decreasing.
 
 | 2013 VA range | Dominant delta |

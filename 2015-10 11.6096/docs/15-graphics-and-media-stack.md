@@ -155,7 +155,11 @@ whatever DirectShow filters are installed on the machine.
 
 ---
 
-## 3b. Input — DirectInput, statically linked
+## 3b. Input — DirectInput, loaded dynamically (data formats statically linked)
+
+(Heading corrected 2026-11-28. It said "statically linked", but the DLL is loaded
+at runtime. Only the `c_dfDIMouse2` data-format table below is linked into the
+EXE.)
 
 Easy to miss, because `DINPUT8.DLL` does **not** appear in the import table. It
 is loaded dynamically instead: the string appears twice — ANSI `DINPUT8.DLL` at

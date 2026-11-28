@@ -579,10 +579,32 @@ so they have no row at all.
 - The CLandCell Release-stub claim (doc 12) versus doc 11 §9's over-release
   lead; the two contradict each other and this was not resolved.
 
-## 8. Found while applying the corrections — not yet applied
+## 8. Found while applying the corrections — applied 2026-11-28
 
-These came from the editors' binary re-checks. They are recorded here, not
-written into the documents.
+These came from the editors' binary re-checks. Each was then re-checked by the
+coordinating session before being written in, and every one held. The outcome:
+
+- **Written into the documents (15 of 16, counting the `0x3A` trace below; the 16th needed no change):** the 18 inert slots (00 §7, 08 §6),
+  the `CheckRoom` hang (07 §9), the `0xAA`/`0xAC` swap (reference README, 02 §3b),
+  `PortalDH` allocated once and the citation drift (02 §2), `IsEngine` covering
+  only the `CM_*` senders (05 §14), `init_player`/`enter_world` (03 §1), the
+  revision note (03), the 7,540 figure (13 §4), `turbinecore.lib` and
+  `ac2_sdk` (08 §14), `ParseArgs` (08 §1), the `gmClient::UseTime` wrapper
+  (08 §2), and the doc 15 §3b heading.
+- **`ac2_sdk`, refined:** it has no `.cpp`, but it does have 60 `.h`, 14 `.inl`
+  and 7 `.c` paths, not only `.lib` paths.
+- **`0x3A` arity, traced afterwards (14 §4).** It takes a value, but the value is
+  not enforced:
+  - followed by another switch, `-migrationurl` is silently discarded and the
+    default URL kept;
+  - as the last argument, it is evaluated with an empty string, which clears the
+    default.
+
+  It is the only wide-string type (`0x4095BE`–`0x4095CA`), and its destination
+  is `gmClient+0x154` = `m_wstrMigrationURL`; the decompiler labels it one field
+  early.
+- **No change needed:** the call-edge figures. Doc 13 already uses the
+  re-check's numbers.
 
 | Item | Evidence | Where it belongs |
 |---|---|---|

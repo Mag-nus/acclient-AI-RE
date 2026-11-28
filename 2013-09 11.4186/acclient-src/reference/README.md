@@ -132,12 +132,13 @@ paths.
 ### `GameAction` — one wrong opcode, one missing
 
 The client's 157 outbound senders were enumerated exhaustively from the binary
-(2026-11-28). 155 match the XML by value and by name. The two exceptions:
+(2026-11-28). All but four match the XML by value and by name. The exceptions:
 
 | | XML | Binary (both builds) |
 |---|---|---|
 | `Character_RemovePlayerPermission` | `0x220` | **`0x21A`**: `CM_Character::Event_RemovePlayerPermission` stores `0x21A` at 11.4186 `0x6A2D39` / 11.6096 `0x6A3B59`. Nothing in the client sends `0x220` |
 | `TurnTo` | absent | `0xF649` |
+| `Writing_BookAddPage` / `Writing_BookData` | `0xAA` / `0xAC` | **swapped**: `CM_Writing::Event_BookData` stores `0xAA` (`0x6A935A`) and `CM_Writing::Event_BookAddPage` stores `0xAC` (`0x6A928A`). Both values exist, but the XML has the names the other way round |
 
 ### `PropertyInt` — no disagreement found
 

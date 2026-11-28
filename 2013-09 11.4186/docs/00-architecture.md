@@ -271,7 +271,9 @@ loads a third-party DLL named in the registry and hands it a 52-method COM
 interface. Decal was a supported extension point, not a hack. (Though 16 of those
 52 methods are `E_FAIL` stubs — the trade and salvage automation surface was
 declared and never finished — and `GetIsOutdoors`, slot 26, is an `E_NOTIMPL`
-stub, `mov eax,0x80004001; ret 8` at 0x559F70. Added 2026-11-28.)
+stub, `mov eax,0x80004001; ret 8` at 0x559F70, and `IssueChatBarCommand`, slot 4,
+is an unconditional `E_FAIL` at 0x559B90. That makes 18 inert slots of 52. Added
+2026-11-28.)
 
 Details: `02-networking.md`, `04-combat-magic.md`, `08-client-core.md`.
 
