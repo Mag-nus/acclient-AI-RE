@@ -131,10 +131,16 @@ labels inverted.
 designed but unverified:
 
 - The 15-byte palette fix (two `inc` sites plus the second `delete` in
-  `releasePalette`). There is an unresolved tension documented in
-  `12-memory-leak-2015.md` §0b: the published six-byte version is reported to run
-  stably across 15 clients, but by static analysis it should double-free on
-  nearly every palette release. That contradiction is not explained.
+  `releasePalette`). The earlier puzzle — why the published six-byte version
+  runs stably across 15 clients when `releasePalette` double-frees — is
+  resolved in `12-memory-leak-2015.md` §0b. On the hot teardown path
+  `CPartArray::Destroy` calls `DestroyPals` before `DestroyParts`, so
+  `releasePalette` only takes the count 2→1 and the final release goes through
+  `DBObj::Release`, which frees once. The double-free is reachable only on cold
+  paths (`DoObjDescChangesFromDefault`, `~ClientCharGenState`); the third site
+  closes it. Separately, `PalShift::MakeNewSurface` never releases its factory
+  reference, so that path leaks with or without either patch — documented in
+  doc 12, unfixed.
 - The borderless-fullscreen patch at `0x0043B9C7` / `0x0043BC07`. The window is
   centred and `GetSystemMetrics` adjustments may still apply under `WS_POPUP`,
   so sizing needs checking.
@@ -327,7 +333,7 @@ lever.** They were listed here alongside the other two. Measured: 67
 registrations, Σideal 1,336 / Σmax 3,988 objects, and these are *freelists* —
 dead object shells held for reuse, payloads already released, on the order of
 hundreds of KB against 550–650 MB. Tuning them buys nothing. See the footprint
-accounting below.
+accounting above.
 
 They push back on unsupported claims and asked explicitly for type assumptions to
 be removed rather than papered over. Match that standard.

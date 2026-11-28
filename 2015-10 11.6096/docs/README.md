@@ -11,7 +11,7 @@ and applies to this build almost without exception** — see below for why.
 | Document | What it is |
 |---|---|
 | [`13-client-differences-2013-vs-2015.md`](13-client-differences-2013-vs-2015.md) | The full 11.4186 → 11.6096 comparison: what changed, what did not, and how to translate addresses between the builds |
-| [`12-memory-leak-2015.md`](12-memory-leak-2015.md) | The memory-leak defects as they exist in **this** build, with 11.6096 addresses, vtables, code cave and patch instructions. **Start at §0b** — the `Palette` refcount leak is the dominant one, and it is a six-byte fix |
+| [`12-memory-leak-2015.md`](12-memory-leak-2015.md) | The memory-leak defects as they exist in **this** build, with 11.6096 addresses, vtables, code cave and patch instructions. **Start at §0b** — the `Palette` refcount leak is the dominant one. The fix is fifteen bytes at three sites, not the published six, which leaves a latent double-free in `releasePalette` |
 | [`14-command-line-arguments.md`](14-command-line-arguments.md) | All 16 command-line arguments with verbatim help text, the `-`/`/` prefix syntax, the parsing pipeline, and why `usemem` is inert. Identical in both builds |
 | [`15-graphics-and-media-stack.md`](15-graphics-and-media-stack.md) | Which libraries the client renders and plays with: dynamically loaded Direct3D 9 (fixed-function, no shaders), static D3DX9, DirectSound, WINMM, ACM, DirectShow, GDI, Intel JPEG Library, zlib |
 
