@@ -693,9 +693,12 @@ palette DID via `PalSet::GetPaletteID` (470484:
 `CPartArray::SetPalette` (326448) → `Palette::makeModifiedPalette` (365273)
 copies the 2048-entry base palette and overwrites only the named ranges.
 
-**LandBlock** records are **exactly 248 bytes**: `u32 DID` plus
-`CLandBlockStruct::pack_size() == 244` (acclient.c:351510, 353336) = 81 × u16
-terrain (162 B) + 81 × u8 height (81 B) + 1 pad.
+**LandBlock** records are **exactly 252 bytes**: `u32 DID`, a `u32` flag that
+says whether a landblock-info record exists, then 81 × u16 terrain (162 B),
+81 × u8 height (81 B) and 1 pad. `CLandBlockStruct::pack_size()` returns 244 for
+the last three (acclient.c:351510, 353336). (Corrected 2026-11-29: this said
+248 bytes, counting the flag dword as the DID. All 65,025 records in
+`client_cell_1.dat` are 252 bytes.)
 
 **`LandDefs`** (acclient.h:35885) is an empty namespace class; `get_vars`
 (467309) hardcodes height and width 255, cell size 24.0, 8 cells per block, max

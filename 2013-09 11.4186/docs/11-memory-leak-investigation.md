@@ -462,10 +462,15 @@ it is worth knowing independently.
 
 `ImgTex::CreateD3DTexture` (acclient.c:366008) creates two textures per image:
 
-- `m_pSystemMemTexture` — `D3DPOOL_SYSTEMMEM`, holding the **full mip chain in
-  system RAM**, explicitly marked `SetResourceIsThrashable(…, 0)` at
-  acclient.c:366145 with `m_AllowManagement = 0`.
+- `m_pSystemMemTexture` — `D3DPOOL_SYSTEMMEM`, one level (up to four for DXT),
+  explicitly marked `SetResourceIsThrashable(…, 0)` at acclient.c:366145 with
+  `m_AllowManagement = 0`.
 - `m_pRenderTexture` — `D3DPOOL_DEFAULT` (VRAM), marked thrashable at 365482.
+
+(Corrected 2026-11-29: this said the system-memory texture holds the full mip
+chain, and that every image gets the pair. A palettised image gets no Direct3D
+texture of its own; only the 32-bit texture expanded from it does. Sizes are in
+`16-memory-attribution.md` §3.3.)
 
 `UISurface::CreateSurface` (124892) does the same, with a permanent system-RAM
 texture per UI surface (call at 124970–124976).

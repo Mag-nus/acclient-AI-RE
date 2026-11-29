@@ -98,6 +98,7 @@ client and server, the recurring code idioms, and the decompiler traps.
 | `08-client-core.md` | Startup, main loop, commands, plugin API, infrastructure | `Client`, `APIManager`, `AC1Legacy`, `InterfaceSystem` |
 | `09-audio.md` | DirectSound backend, sound tables, ambient beds | `SoundManager`, `CSoundTable`, `Ambient` |
 | `10-crypto-obfuscation.md` | **Cross-cutting:** every encryption, obfuscation, hash, PRNG, checksum and encoding, with reproducible formulas | `CryptoSystem`, `QTIsaac`, `SpellFormula`, `PortalChecksum` |
+| `16-memory-attribution.md` | **Accounting:** what the game world costs in memory, sized from the DAT files and retail captures, with the saving from each setting | `LScape`, `TexMerge`, `ImgTex`, `CPartArray` |
 | `11-memory-leak-investigation.md` | **Defect report:** four memory leaks (the `Palette` over-reference dominates) plus the structural reasons system RAM is never returned, with fixes | `Palette`, `CObjectMaint`, `ACCWeenieObject`, `IconData` |
 
 ## These notes also describe the 2015 client

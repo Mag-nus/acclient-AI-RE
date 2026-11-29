@@ -252,6 +252,13 @@ textures, transition alpha maps, and road alpha maps (`FindTerrainAlpha`,
 Scenery (`Scene` DAT objects) is instantiated as static `CPhysicsObj`s per
 landblock and drawn as ordinary objects.
 
+(Added 2026-11-29.) Static objects, buildings and scenery exist only in the
+nine blocks around the player, whatever the draw radius; blocks further out hold
+terrain at reduced detail. Each land cell draws with a merged terrain texture,
+one per distinct corner combination in the grid: 512 × 512 at the default
+landscape detail in those nine blocks, a sixteenth of that area elsewhere.
+`16-memory-attribution.md` §3.1–§3.2 has the rules and the sizes.
+
 ---
 
 ## 6. Indoor and portal rendering
@@ -596,6 +603,9 @@ thrashable resources run on `D3DERR_OUTOFVIDEOMEMORY`, and
 `GraphicsResource::PurgeResources` (`0x446BD0`), run on device reset, which
 ignores the thrashable flag. The periodic purge and `DiscardResourceBytes` free
 VRAM only: every texture keeps a system-memory shadow at `ImgTex+0x80`.
+(Corrected 2026-11-29: not every one. A palettised image has no Direct3D
+texture at all — `CreateD3DTexture` leaves at `0x53EDD4` — and only the 32-bit
+texture expanded from it has the shadow.)
 `CreateD3DTexture` creates it with `RenderTexture::Create2D` flag 2 (`push 2` at
 `0x53EF12`), which selects `D3DPOOL_SYSTEMMEM`, and marks it not thrashable. The
 device copy is `D3DPOOL_DEFAULT`, and `ImgTex::PurgeResource` (`0x53E550`)

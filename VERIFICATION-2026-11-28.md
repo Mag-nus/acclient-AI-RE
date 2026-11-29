@@ -955,8 +955,63 @@ the entries above were amended. For the record:
   as taken against the pre-correction symbol table, and the table-independent
   third-pass measurement is given beside it: 85,370 rel32 edges all consistent,
   and 92,655 relocated operands consistent apart from the three sites in the two
-  timer functions. That measurement was not re-run by the coordinating session.
+  timer functions. Re-run afterwards from `tools/refmap/fin1.py` with the same
+  result; not measured by an independent method.
 - **Doc 13 §7, "13% of functions occur at several sites".** Replaced: under the
   strict rule it is 10,004 of 20,271 (49%), which agrees with §4.
 - **Symbol table.** `track_object_collision` and `report_collision_end` now
   carry the confidence value `exact-dataref`.
+
+## 16. Found after the third pass (2026-11-29)
+
+- **Doc 02 §2, "`0x8000` is never sent".** ✗ Wrong, and all three passes left it
+  standing. `ClientNet::LogOffServer` (`0x543EF0`) builds the header inline and
+  sends it once per connection, from four call sites. ✓ in the binary. ✓ in the
+  retail captures now on the share (`../resources/Logs Unpacked`): 2,040 client
+  packets have header flags exactly `0x8000`, and no server packet has the bit.
+  The claim rested on a text search of the decompilation for `CEmptyHeader`. The
+  inlined constructor appears there under another name for the same folded
+  vtable. Reported from a session working in another repository.
+- **Doc 02 §2, "`0x400` is never sent".** ✓ Holds. The folded header vtable is
+  stored at 22 places in `.text`; the only one that also stores mask `0x400` is
+  the stream constructor. No captured packet carries `0x400` in either
+  direction.
+- **New tool:** `tools/pcap_header_flags.py` produced the capture counts
+  (4,563 files, 44.8 million client and 96.2 million server packets).
+
+## 17. Memory attribution from the DAT files and captures (2026-11-29)
+
+The record is `2013-09 11.4186/docs/16-memory-attribution.md`; the scripts are
+in `tools/memattr/`. Two agents traced the in-memory size rules, and the
+coordinating session re-checked the ones the result rests on (✓).
+
+- **New.** The game world is about 150 MB of system memory for a typical
+  outdoor client at default settings, led by merged terrain textures and
+  per-object recoloured textures. Most of an observed 550–650 MB is therefore
+  not world content.
+- ✗ **CLAUDE.md, draw-distance lever**: "the blocks pin the distinct textures
+  and meshes". Static objects, buildings, scenery and server objects exist only
+  in the nine blocks around the player. ✓ `init_static_objs` `0x530A46`,
+  `init_buildings` `0x52FD86`, `LScape::get_landblock` `0x505EE6`,
+  `get_block_orient` `0x504F90`. Draw radius 8 → 3 saves about 3 MB.
+- ✗ **Doc 11 §4**: the system-memory texture "holds the full mip chain". It
+  holds one level, or up to four for DXT (doc 06 already had this).
+- ✗ **Docs 06 §11 and 11 §4, CLAUDE.md**: "every texture keeps a system-memory
+  shadow". A palettised image has no Direct3D texture. ✓ `0x53EDD4`.
+- ✗ **Doc 07 §11**: landblock records are 252 bytes, not 248. ✓ all 65,025
+  records in the DAT.
+- **Terrain rule.** ✓ key `0x532170`; one texture per code, no rotation sharing
+  `0x503070`; edge `(1024 >> shift) / size`, floor 8, `0x5049B0`–`0x5049D8`;
+  `X8R8G8B8`, one level, `0x54036F`; built at load, `0x53F389`.
+- **Recolour rule.** ✓ format `0x540277`; one texture per copied surface with a
+  palettised image; built for every created object, pack contents included
+  (`ACCObjectMaint::CreateObject`, from the decompilation).
+- **Dungeons release the terrain grid.** ✓ `0x455A5E`.
+- **Unchanged in 11.6096.** ✓ all 51 functions used carry class `exact`.
+- **Not re-checked** (one agent trace each): the per-model and per-cell size
+  formulas, the interior-cell visibility rule, lazy creation of device copies,
+  and the retained terrain sources and merge buffers.
+- **An interim figure was wrong and never reached a document.** A progress
+  note said the scenery generator yields 38,000–54,000 objects in the default
+  grid. That is what the generator would produce for every block; the client
+  builds scenery for nine blocks only, a few hundred objects.

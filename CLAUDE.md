@@ -124,8 +124,10 @@ Durable assets: `tools/relnorm.py`, `tools/binary_diff.py`,
 `tools/pdb_symbols_11.4186.pkl` (39,948 function symbols with address, length
 and owning `.obj`), and `tools/refmap/` (the scripts that built the
 2013 → 2015 reference map behind the symbol-table corrections; its README gives
-the run order and says what was entered by hand). Everything else lived in
-`/tmp` scratchpads and is gone.
+the run order and says what was entered by hand), `tools/pcap_header_flags.py`,
+and `tools/memattr/` (DAT parsers, the capture replay and the memory
+accounting behind doc 16). Everything else lived in `/tmp` scratchpads and is
+gone.
 
 ---
 
@@ -350,6 +352,16 @@ what was inlined from which header.
 
 ## Memory footprint — the accounting (2026-07-28)
 
+**The game world's share is now sized** (2026-11-29, from the DAT files and
+retail captures): `2013-09 11.4186/docs/16-memory-attribution.md`. At default
+settings it is about 150 MB of system memory for a typical outdoor client (89 to
+319 MB from the 10th to the 90th percentile of captured play) and about 49 MB in
+a dungeon, with roughly as much again in Direct3D device copies. Merged terrain
+textures and per-object recoloured textures are nearly all of it. The rest of an
+observed 550–650 MB is not world content and was not sized: process baseline,
+Direct3D runtime and driver, UI, sound, animation, heap overhead, injected
+code, and the palette leak.
+
 Done statically, for the 15-client use case. What it is *not*: the static image
 is only 5.4 MB (`SizeOfImage` 5,685,248, of which 845,780 is `.data` BSS); the
 single 100 MB `VirtualAlloc` is `MEM_RESERVE` only *and* gated on a debug flag
@@ -387,10 +399,17 @@ A steady 550–650 MB is therefore expected behaviour, not a leak: what the clie
 loads, it keeps.
 
 **Where system RAM goes** (verified 2026-11-28; third-pass refinements marked):
-- **Every texture keeps a `D3DPOOL_SYSTEMMEM` shadow**, created non-thrashable.
-  `ImgTex::PurgeResource` never releases it; only a device reset or a
-  texture-detail change does, and it is rebuilt afterwards. "Permanent" means
-  "between resets".
+- **Every Direct3D texture keeps a `D3DPOOL_SYSTEMMEM` shadow**, created
+  non-thrashable. `ImgTex::PurgeResource` never releases it; only a device reset
+  or a texture-detail change does, and it is rebuilt afterwards. "Permanent"
+  means "between resets". (Corrected 2026-11-29: a palettised image has no
+  Direct3D texture of its own; only the 32-bit texture expanded from it does.
+  The shadow is one level, or up to four for DXT.)
+- **Terrain is the largest fixed item** (2026-11-29). Every land cell draws with
+  a merged 32-bit texture, one per distinct corner combination in the grid:
+  512 × 512 (1 MB) at landscape detail Medium in the nine blocks around the
+  player, 1024 × 1024 (4 MB) at High, and a sixteenth of the area elsewhere. A
+  typical outdoor spot needs 59 near and 98 far textures: 68 MB at Medium.
 - **Recoloured surfaces never share a texture** (third pass).
   `ImgTex::CreateCombinedTexture` (`0x540420`) keys its cache on the palette and
   texture IDs only when the palette comes from the DAT cache. A manufactured
@@ -421,6 +440,11 @@ loads, it keeps.
 2. **Texture detail** (`UserPreferences.ini`, `[Render]`,
    `EnvironmentTextureDetail` and `LandscapeTextureDetail`: `VeryLow`, `Low`,
    `Medium` (default), `High`, `VeryHigh`).
+   - Sized in doc 16, outdoors, median of captured play. **Landscape** Medium →
+     Low saves about 54 MB and → VeryLow about 70 MB; High costs about 208 MB
+     more than Medium. **Environment** Medium → Low saves 32 MB at the median
+     and 111 MB at the 90th percentile, because it scales the recoloured
+     textures of creatures and players.
    - Environment covers every texture built through `CSurface`: objects,
      creatures, characters, buildings. UI, icons and fonts are unaffected.
    - `High` is full size. Each step below it halves both dimensions, so a
@@ -434,9 +458,14 @@ loads, it keeps.
 3. **Draw distance** (`LandscapeDrawDistance`: `VeryLow`=3, `Low`=5,
    `Medium`=8 (default), `High`=11, `VeryHigh`=15, `Extreme`=25).
    `mid_width = 2·radius + 1`, so resident blocks are 49 / 121 / 289 / 529 /
-   961 / 2,601. The block structures themselves are small (about 0.76 MB at
-   r=8, 1.4 MB at r=15, 2.9 MB at r=25); what matters is that they pin the
-   distinct textures and meshes, which nothing evicts. The console command
+   961 / 2,601. **It is a weak lever**: radius 8 → 3 saves about 3 MB, and
+   radius 25 costs about 25 MB. Static objects, buildings, scenery and server
+   objects exist only in the nine blocks around the player, whatever the
+   radius (`init_static_objs` and `init_buildings` start with a test for 8 cells
+   per side; `get_landblock` returns only such blocks). Blocks further out hold
+   terrain at reduced detail and small terrain textures. (Corrected 2026-11-29:
+   this said the blocks pin the distinct textures and meshes.) The block
+   structures are about 0.8 MB at r=8. The console command
    `@render radius N` sets any radius from 5 to 25 directly, not only the table
    values (`GraphicsOptions::HandleRenderOption`, `0x455C30` / `0x455D50`). A
    radius below 3 is accepted by `LScape::SetMidRadius` but needs the table
@@ -483,9 +512,9 @@ and the texture counter includes SYSTEMMEM shadows as well as VRAM.
 `UISurface::s_nBytesConsumed` (`0x837CD4`) tracks UI surface bytes but is never
 read. Use an external tool for real numbers. (Corrected 2026-11-28.)
 
-**Limit:** the dominant consumer is DAT-loaded texture/mesh payload, which cannot
-be sized without the DAT files. The ceiling and the knobs are established; a
-precise attribution of the 550–650 MB is not.
+**Limit:** doc 16 sizes the world content. What it leaves out is listed in its
+§5 and is most of an observed 550–650 MB at default settings. Closing that gap
+needs a measurement on a running client, not more static work.
 
 ---
 
@@ -685,6 +714,21 @@ parts were all real and the conclusion was still false. And plain per-line `grep
 gives false negatives on this repo's prose, because phrases wrap across lines;
 normalise newlines first. Both errors were caught only by re-checking.
 
+**Found afterwards (2026-11-29).** Doc 02 said optional header `0x8000` is never
+sent. It is the client's log-off notice: `ClientNet::LogOffServer` sends it once
+per connection, and the retail captures show it. Three passes missed this. The
+claim came from a text search of the decompilation for the class name, and the
+constructor is inlined there under another name for the same folded vtable.
+- **To find every construction of a class, enumerate references to its vtable
+  address in the binary.** A class-name search of the decompilation misses
+  inlined constructors and folded vtables.
+- **Check a claim about the wire against the captures** (see "Environment
+  notes").
+- **Read the guard at the top of a loader before charging its cost to the
+  caller's loop** (doc 16). Static objects and scenery were assumed to exist for
+  every block in the grid; the loaders begin with a level-of-detail test that
+  limits them to nine blocks.
+
 ---
 
 ## User context
@@ -692,8 +736,8 @@ normalise newlines first. Both errors were caught only by re-checking.
 The user runs **roughly 15 clients concurrently** and cares about memory
 footprint (observed 550–650 MB each) more than visuals or frame rate. That
 framing matters for prioritisation. The levers that matter are the palette leak
-(~19.8 MB/hr/client), texture detail, draw distance, and probably the DAT
-freelist ideal sizes. Direct3D 11 migration is not one; it was assessed and
+(~19.8 MB/hr/client), landscape and environment texture detail, and probably the
+DAT freelist ideal sizes. Draw distance is a weak one (doc 16). Direct3D 11 migration is not one; it was assessed and
 advised against for their purposes.
 
 **DAT freelists *are* a candidate lever** (corrected 2026-11-28). An earlier
@@ -736,6 +780,21 @@ blobs are LF, so `git status` from Linux shows hundreds of files "modified".
 Use `git diff --ignore-cr-at-eol` to see real changes, preserve each file's
 existing line endings when editing, and commit from Windows or stage only the
 files you changed.
+
+**Retail captures and DATs are on the share**, outside this repository and
+read-only: `../resources/Logs Unpacked` (4,563 `.pcap`/`.pcapng` files, 25 GB)
+and `../resources/Dats` (`client_portal.dat`, `client_cell_1.dat`,
+`client_local_English.dat`, `client_portal_cellshaded.dat`).
+- Check any claim about what goes on the wire against the captures.
+  `tools/pcap_header_flags.py` counts `ProtoHeader` flag bits by direction over
+  the whole tree in about five minutes.
+- The `pkt_*.pcap` files sampled carry a synthetic 42-byte Ethernet/IP/UDP
+  header with the client as 127.0.0.1, then the packet.
+- `tools/memattr/` parses both DATs and replays the captures (doc 16). Its
+  record layouts follow the community reader in `../ACE/Source/ACE.DatLoader`
+  and were kept only where every record parsed to its exact length.
+- Which client build the DATs match is not established. `client_highres.dat`
+  is not among them.
 
 **Subagents cannot write report files** in this harness ("subagents should
 return findings as text"). Brief them to return everything in the final

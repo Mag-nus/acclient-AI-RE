@@ -75,24 +75,57 @@ decode against `OptionalHeaderFlags` (acclient.h:4807–4817).
 | `0x1000` | NAK list | `CSeqIDListHeader<4096,33>`, `m_IDs[115]`, flags `0x21` |
 | `0x2000` | EmptyAck list | `CSeqIDListHeader<8192,33>` |
 | `0x4000` | PAK / highest-received | `COnePrimHeader<16384,1,u32>`, flags 1 |
-| `0x8000` | *unnamed empty* | `CEmptyHeader<32768,3>` (acclient.h:57896), registered acclient.c:801015–801016, **never sent or handled** |
+| `0x8000` | *unnamed*; the client's log-off notice (ACProtocol: `Disconnect`) | `CEmptyHeader<32768,3>` (acclient.h:57896), registered acclient.c:801015–801016. **Sent by `ClientNet::LogOffServer`**; no case in either `ProcessOptionalHeader` |
 | `0x10000` | **LogonHeader** | |
 | `0x20000` | WorldLoginRequest | `u64` cookie, flags 7 |
 | `0x40000` | **ConnectRequest** | `CConnectHeader` |
 | `0x80000` | **ConnectResponse** | `u64`, flags `0x20000007` = encrypted \| notConn \| exclusive \| disposable (acclient.h:57907) |
 | `0x100000` | NetError | `CPackObjHeader<NetError,…,7>` |
-| `0x200000` | NetError-Disconnect | `CPackObjHeader<…,2>` — **this is the actual wire disconnect signal**, handled at acclient.c:370725 and 372714 |
+| `0x200000` | NetError-Disconnect | `CPackObjHeader<…,2>` — **the disconnect the client acts on**, handled at acclient.c:370725 and 372714 |
 | `0x400000` | ICMD | `CICMDCommandStruct{Cmd, Param}` |
 | `0x1000000` | TimeSync | `long double` |
 | `0x2000000` / `0x4000000` | EchoRequest / EchoResponse | |
 | `0x8000000` | Flow | `CFlowStruct`, flags `ohfShouldPiggyBack` (`0x10`) |
 
 Neither `0x400` nor `0x8000` appears in `SharedNet::ProcessOptionalHeader`
-(acclient.c:370711) or `ClientNet::ProcessOptionalHeader` (372696), and neither
-has a send site — `CEmptyHeader` occurs only in its two `CreateFromStream` bodies
-(468686, 468710) and the two registrations. **Earlier drafts named `0x8000`
-"Disconnect"; that name is not supported by anything in the binary.** Both are
-simply unnamed payload-less headers.
+(acclient.c:370711) or `ClientNet::ProcessOptionalHeader` (372696), so neither
+function acts on them when they arrive. Both are `CEmptyHeader`s, with no
+payload.
+
+**`0x8000` is the client's log-off notice.** `ClientNet::LogOffServer`
+(`0x543EF0`; 11.6096 `0x544AB0`, identical apart from addresses;
+acclient.c:371626) builds a `CEmptyHeader<32768,3>` inline and hands it to
+`SharedNet::SendOptionalHeader` (370769) once for every connection in its list.
+The header's flags, 3, are
+`ohfDisposable | ohfExclusive`, so each call sends a packet of its own at once:
+sequence 0, header flags exactly `0x8000`, no payload. `LogOffServer` then sets
+`logOffSent_`, zeroes `logonRecID_` and ends in `ExitWorldDisconnect`. It has
+four callers:
+
+- `Client::Disconnect` (77308), when `m_connected` is set;
+- `Client::CleanupNet` (77932);
+- `ClientNet::ProcessOptionalHeader` (372793), on a `0x100000` NetError while
+  `m_LogonData.hCurrentContext` is invalid;
+- `ClientNet::RemoveConnection` (372826), when the logon or current-world
+  receiver is removed and no log-off has been sent.
+
+Retail captures agree (`resources/Logs Unpacked`, beside this repository:
+4,563 files, 44.8 million client packets, counted with
+`tools/pcap_header_flags.py`). 2,040 client packets carry `0x8000`, in 1,671
+files. Every one is 20 bytes with sequence 0 and no other flag, and all but one
+close the client's side of the capture. Where a file has several, each goes to a
+different server port, one per connection. No server packet carries `0x8000`.
+
+**`0x400` has no send site.** Thirteen header classes share one folded vtable,
+`0x7CA508`, and it is stored at 22 places in `.text`. The only one that also
+stores mask `0x400` is `CEmptyHeader<1024,7>::CreateFromStream`. No packet in
+the captures carries `0x400` in either direction.
+
+(Corrected 2026-11-29: this said `0x8000` was never sent and that nothing in the
+binary supports the name "Disconnect". That rested on a text search for
+`CEmptyHeader`. The constructor is inlined in `LogOffServer`, where the
+decompilation shows it under another name for the same folded vtable,
+`COnePrimHeader<256,96,CServerSwitchStruct>` (371643).)
 
 `CConnectHeader` payload is `{ServerTime, qwCookie, NetID, OutgoingSeed,
 IncomingSeed}` (acclient.h:41924–41931).
@@ -648,7 +681,8 @@ at most **20** times, ending with `ID_ConnectionError_ClientTimedOutServer`.
 seconds only because of the interval.
 
 `ClientNet::ExitWorldDisconnect` (acclient.c:369394) tears down non-logon
-receivers. Note the `m_WorldSwitchHistory` reset (369424) and
+receivers. `LogOffServer` ends in it, after sending the `0x8000` log-off notice
+(§2). Note the `m_WorldSwitchHistory` reset (369424) and
 `Proto_UI::SetEventCounter(0)` (369425) are **inside `if (connectionsHead_)`** —
 if no connection survives, neither runs and `logonRecID_` is zeroed instead. So
 "the ordered-event stamp restarts on every world entry" holds only on the path

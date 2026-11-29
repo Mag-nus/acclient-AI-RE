@@ -53,6 +53,7 @@ which ties the subsystem reports together.
 | `docs/01-physics.md` … `09-audio.md` | physics, networking, object model, combat and magic, UI, rendering, DAT resources, client core, audio |
 | `docs/10-crypto-obfuscation.md` | every encryption, hash, PRNG, checksum and encoding, with reproducible formulas |
 | `docs/11-memory-leak-investigation.md` | the memory-leak defect report |
+| `docs/16-memory-attribution.md` | what the game world costs in memory, sized from the DAT files and captures |
 | `../2015-10 11.6096/docs/12-memory-leak-2015.md` | the same defects in the 2015 build, with patch addresses |
 | `../2015-10 11.6096/docs/13-client-differences-2013-vs-2015.md` | what changed between the builds |
 | `../2015-10 11.6096/docs/14-command-line-arguments.md` | all 16 command-line arguments |
@@ -78,12 +79,15 @@ which ties the subsystem reports together.
     ordinary object teardown, because the references held by a part's copied
     surfaces are released last, through `releasePalette`.
   - The safe patch is fifteen bytes at three sites.
-- **The client never gives system RAM back under memory pressure.** Every
-  texture keeps a system-memory copy between device resets, recoloured surfaces
+- **The client never gives system RAM back under memory pressure.** Textures
+  keep a system-memory copy between device resets, recoloured surfaces
   never share a texture, and DAT freelists retain fully loaded objects (as a
-  working cache). So texture detail, draw distance and freelist sizes are the
-  footprint levers, beyond the palette fix. `CLAUDE.md` lists the exact
-  preference names and values.
+  working cache). `CLAUDE.md` lists the exact preference names and values.
+- **The game world is about 150 MB of a typical client at default settings**,
+  sized from the DAT files and retail captures (doc 16). Merged terrain textures
+  and per-object recoloured textures are nearly all of it. Landscape and
+  environment texture detail are the levers; draw distance barely matters,
+  because objects exist only in the nine landblocks around the player.
 - **Running many clients works by default, with one patch.** The single-instance
   check must be patched out; after that, every DAT is opened read-only and
   shareable. Background clients are already throttled to about 10 fps.
@@ -198,5 +202,9 @@ symbols with addresses, lengths and owning `.obj`.
 function map used to correct the symbol-transplant table. They are working
 scripts, kept so the map can be regenerated; `tools/refmap/README.md` gives the
 run order.
+`tools/pcap_header_flags.py` counts packet-header flags by direction over a
+folder of packet captures, for checking claims about what goes on the wire.
+`tools/memattr/` parses the DAT files and replays the captures to produce the
+memory accounting in doc 16.
 
 Requires `python3` and `objdump`. No third-party packages.
