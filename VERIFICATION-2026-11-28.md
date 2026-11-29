@@ -895,7 +895,12 @@ stale. Doc 10: the DH strings share 58 leading nibbles and differ in the last 6;
   `mapped` 1,733, `mapped-changed` 35, `mapped-public` 810, `new` 8 (all eight
   new functions) and `exact-dataref` 2 (the two functions that changed only a
   data reference), leaving `exact` 9,518, `verified` 23,359, `predicted` 463
-  and `unmapped` 159.
+  and `unmapped` 159. The scripts that built the map are kept in
+  `tools/refmap/`. Re-run from the repository afterwards, they reproduce the map
+  pair for pair, and the corrected table agrees with it on every named row.
+  That agreement is a consistency check, not independent evidence, because the
+  table was corrected from the same map. Eighteen of the map's 38,671 pairs
+  were entered by hand (see `tools/refmap/README.md`).
 
 ## 14. Not checked in the third pass
 

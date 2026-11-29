@@ -122,8 +122,10 @@ operand's target delta against its neighbours'.
 
 Durable assets: `tools/relnorm.py`, `tools/binary_diff.py`,
 `tools/pdb_symbols_11.4186.pkl` (39,948 function symbols with address, length
-and owning `.obj`). Everything else from the original session lived in a
-`/tmp` scratchpad and is gone.
+and owning `.obj`), and `tools/refmap/` (the scripts that built the
+2013 → 2015 reference map behind the symbol-table corrections; its README gives
+the run order and says what was entered by hand). Everything else lived in
+`/tmp` scratchpads and is gone.
 
 ---
 
@@ -299,15 +301,22 @@ was corrected in the third pass (2026-11-28)**, and its classes are now:
 **How the reference map was built.** Both `.text` sections were cut at function
 entries, each chunk normalised by zeroing `.reloc` dwords and `E8`/`E9`/`0F 8x`
 rel32 only, and a one-to-one 2013 → 2015 map propagated from 12,530 unique-body
-seeds through every call target, relocated operand and data pointer. It covers
-all but one 2013 chunk (int3 padding) and all but eight 2015 chunks (the eight
-new functions).
+seeds through every call target, relocated operand and data pointer.
+Propagation pairs 38,653 of the 38,672 2013 chunks. Eighteen more pairs were
+entered by hand: seven equal-body chunks, and eleven chunks of functions among
+the 46 that changed. Each of the eighteen lies between its mapped neighbours.
+With those, the map covers all but one 2013 chunk (int3 padding) and all but
+eight 2015 chunks (the eight new functions). The scripts are in `tools/refmap/`.
+Re-run from the repository on 2026-11-28 they reproduce the map pair for pair,
+and the corrected table agrees with it on every named row. That agreement is a
+consistency check only, because the table was corrected from this map.
 
 **Before the correction**, measured against that map: `exact` 0 / 9,520 wrong
 (the two `exact-dataref` rows were among them and are correctly named);
 `verified` 423 / 23,783 (1.8%), almost all compiler-generated `$E` initializers
 paired with the wrong instance; `predicted` 786 / 1,259 (62.4%; 15% outside
-`$E`). 1,361 of the 1,525 unmapped rows did have a counterpart. The 76
+`$E`). 1,516 of the 1,525 unmapped rows did have a counterpart: 1,361 with a
+name (551 PDB procs, 810 public symbols only) and 155 unsymbolled. The 76
 `alt_names` rows are placement collisions, not COMDAT folds: every alt body
 differs.
 

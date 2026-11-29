@@ -26,7 +26,7 @@ acclient/
 │   ├── acclient.c            name-stripped decompilation (sub_XXXXXX == real VA)
 │   ├── acclient 6.6.14.605 Diffed.c   names ported by BinDiff (imperfect)
 │   └── docs/                 reports specific to this build
-├── tools/                    the binary-diff tooling
+├── tools/                    the binary-diff tooling and the 2013 → 2015 map scripts
 └── CLAUDE.md                 working context for picking this up again
 ```
 
@@ -194,5 +194,9 @@ is *which* global it references; two such functions exist (see doc 13).
 `tools/relnorm.py` parses the PE relocation table.
 `tools/pdb_symbols_11.4186.pkl` is the parsed 11.4186 PDB — 39,948 function
 symbols with addresses, lengths and owning `.obj`.
+`tools/refmap/` holds the scripts that built the whole-image 2013 → 2015
+function map used to correct the symbol-transplant table. They are working
+scripts, kept so the map can be regenerated; `tools/refmap/README.md` gives the
+run order.
 
 Requires `python3` and `objdump`. No third-party packages.
