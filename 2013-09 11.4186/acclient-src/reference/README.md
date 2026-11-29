@@ -61,8 +61,10 @@ agrees exactly.
 | `hex (mask attr)` | 22 | marked `mask="true"` in the source |
 | `dec` | 13 | ≥20 values, none containing `A`–`F` — statistically conclusive |
 | `hex (power-of-two)` | 5 | every value a power of two, i.e. a bitmask |
-| `dec (unverified)` | 8 | too small to decide; **treat with suspicion** |
+| `dec (unverified)` | 6 | too small to decide; **treat with suspicion** |
 | `mixed (binary-checked)` | 1 | `ChessMoveResult` only (see below) |
+| `hex (binary-checked)` | 1 | `NetAuthType`, reclassified from the binary (see below) |
+| `pdb-corrected` | 7 rows in 3 enums | value replaced from the PDB's own enum, because the source is wrong (see below) |
 
 **`ChessMoveResult` was misclassified and has been corrected (2026-11-28).** It
 was filed under `hex (power-of-two)`, but 13 of its 16 values are not powers of
@@ -79,10 +81,33 @@ The chess code returns `mov eax,0xFFFFFF9C`… in
 in −256…−272. The PDB also has `BadMoveInvalidBoardState` = −111, which the
 source does not list.
 
-The eight undecidable ones are `ArmorType`, `EnchantmentMask`, `EndTradeReason`,
-`FragmentGroup`, `NetAuthType`, `RadarColor`, `WeaponType` and
-`WieldRequirement`. For those, check the value against the binary before relying
-on it.
+The six undecidable ones are `ArmorType`, `EndTradeReason`, `FragmentGroup`,
+`RadarColor`, `WeaponType` and `WieldRequirement`. For those, check the value
+against the binary before relying on it. (`RadarColor` has since been confirmed
+decimal: `gmRadarUI::GetBlipColor` switches on cases 1–10. `EndTradeReason`
+cannot be decided from the client, which never tests the reason.)
+
+**Corrected in the third pass (2026-11-28).** Every row was compared with the
+PDB's enum definitions and the binary where either exists:
+
+- **`NetAuthType.GlsTicket` was misread as decimal.** The table had 40000002;
+  the client pushes `0x40000002` (`0x403135`, in `gmClient::InitAuth`). This is
+  the only notation error the binary proves. The enum is now
+  `hex (binary-checked)`.
+- **Three enums carry errors in the source itself**, not notation errors. They
+  now hold the PDB's values, marked `pdb-corrected`:
+
+  | Enum | Source | PDB (`acclient.h`) |
+  |---|---|---|
+  | `EnchantmentMask` | all four rows `0x03912021` | `Packed_MultList` 1, `Packed_AddList` 2, `Packed_Vitae` 4, `Packed_Cooldown` 8 (line 7586) |
+  | `ItemType.CraftFletchingBase` | `0x2000000` | `TYPE_CRAFT_FLETCHING_BASE = 0x1000000` (line 3327) |
+  | `SubscriptionStatus` | `ThroneOfDestiny_Subscription` 3, `_Preordered` 4 | 4 and 8 (line 2908) |
+
+- Not checked, because no PDB enum exists for them: `ActivationResponse`,
+  `HookGroupType`, `PortalBitmask`, `ArmorType`, `WieldRequirement`.
+- The current upstream XML writes `PropertyInt` and the other large decimal
+  enums as plain decimals, so the `0x390` example above may describe an older
+  snapshot than today's.
 
 ## Where it disagrees with the 2015 binary
 
@@ -183,8 +208,9 @@ XML.
 name and the handler VA.
 - The `message` column is the text the client shows.
 - `%s` marks text taken from the event payload.
-- An **empty** cell means there is no fixed text: the handler shows only the
-  payload, or calls something else and shows nothing.
+- A bare `%s` (or `%s\n`) means the handler prints only the payload.
+- An **empty** cell means the handler shows no text at all (`0x4B8`–`0x4BA`,
+  which only call `SendNotice_AbuseReportResponse`).
 - `0x24`, `0x48` and `0x49` show strings built by static initialisers, not
   literals. Their text was recovered from the initialisers (e.g. `0x7095AF` →
   `0x870888`).
@@ -193,17 +219,36 @@ name and the handler VA.
     generator had taken the next string `push` past the handler's `jmp`.
   - `0x4BF`, `0x4F8` and `0x518` carried only a fragment of a composed message.
   - `0x533` had CSV quoting.
+- **Corrected again in the third pass (2026-11-28).** That fix was incomplete.
+  All 344 rows were re-derived by following every handler to its exit, and 21
+  more carried only a fragment:
+  - 18 where the handler copies the payload and appends a literal, so the
+    message starts with `%s`: `0x1E, 0x2B, 0x3EF, 0x46A, 0x4CE, 0x4CF, 0x4F7,
+    0x4F9, 0x4FA, 0x4FF, 0x509, 0x50B, 0x50C, 0x50D, 0x517, 0x51E, 0x521, 0x522`;
+  - `0x4DE` and `0x4DF`, which are payload + `"\n"`;
+  - `0x53B`, which is `Banned Characters: %s\n`;
+  - and `0x55E`, now `%s`.
+- For `0x4BF` and `0x4C0` the client substitutes `"item"` when the payload is
+  empty.
+- Seven codes never reach this function when they arrive through opcode `0xA0`:
+  the dispatcher filters `0x1E, 0x2B, 0x3EF, 0x43E, 0x46A, 0x4CE, 0x4CF` first
+  (`0x55B37F`–`0x55B3C7`).
 
 **`s2c_dispatch_11.4186.tsv`** has 168 rows. It covers every message ID
 dispatched by `UIQueueManager::ProcessNetBlobData` (`0x0055B000`). 11.6096
 dispatches the same 168 plus `0x317` and `0x318`.
-- **The `handler_fn` column is the first function the handler block calls, not
-  necessarily the handler itself.** Several rows show a lookup such as
-  `GetWeenieObject` or a string constructor.
-- COMDAT-folded aliases are not flagged: `0x1AC`/`0x1AD` show
+- The `handler_fn` column was generated as "the first function the handler
+  block calls". **For 19 rows that was not the handler, and those cells were
+  corrected in the third pass (2026-11-28):** 17 that named a lookup or a
+  constructor (`0x20, 0x22, 0x23, 0x24, 0x52, 0xA0, 0xB4, 0xB8, 0xC3, 0xC9,
+  0x196, 0x19A, 0x1B1`–`0x1B4, 0xF630`), and `0x1AC`/`0x1AD`, which named
   `HandleKillerNotificationEvent` where the folded alias
-  `HandleVictimNotificationEvent` is the one that applies.
-- Use `handler_va` as the authority.
+  `HandleVictimNotificationEvent` applies.
+- Some corrected cells describe two outcomes, because the handler branches on
+  whether the item's weenie is known.
+- Two opcodes have no real handler: `0xC3 Item_GetInscriptionResponse` is
+  parsed and discarded, and `0xF630` calls a three-byte `ret 4` stub.
+- `handler_va` remains the authority.
 
 ## Regenerating
 

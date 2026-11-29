@@ -2,40 +2,40 @@ opcode_hex	opcode_dec	enum	name	handler_va	handler_fn
 0x3	3	GameEvent	Allegiance_AllegianceUpdateAborted	0x0055B080	CM_Allegiance::DispatchUI_AllegianceUpdateAborted
 0x4	4	GameEvent	Communication_PopUpString	0x0055B0B8	CM_Communication::DispatchUI_PopUpString
 0x13	19	GameEvent	Login_PlayerDescription	0x0055B160	CPlayerSystem::Handle_PlayerDescription
-0x20	32	GameEvent	Allegiance_AllegianceUpdate	0x0055B5D6	CAllegianceProfile::CAllegianceProfile
+0x20	32	GameEvent	Allegiance_AllegianceUpdate	0x0055B5D6	ClientAllegianceSystem::Handle_Allegiance__AllegianceUpdate
 0x21	33	GameEvent	Social_FriendsUpdate	0x0055B144	CM_Social::DispatchUI_FriendsUpdate
-0x22	34	GameEvent	Item_ServerSaysContainId	0x0055B1C8	CObjectMaint::GetWeenieObject
-0x23	35	GameEvent	Item_WearItem	0x0055B27C	CObjectMaint::GetWeenieObject
-0x24	36	S2CMessage	Item_ServerSaysRemove	0x0055B2D5	CObjectMaint::GetWeenieObject
+0x22	34	GameEvent	Item_ServerSaysContainId	0x0055B1C8	ACCWeenieObject::ServerSaysMoveItem (item weenie known) | else ACCWeenieObject::ServerSaysContainID on the container if known, then GenItemHolder::ServerSaysMoveItem_s
+0x23	35	GameEvent	Item_WearItem	0x0055B27C	ACCWeenieObject::ServerSaysMoveItem (item weenie known) | else GenItemHolder::ServerSaysMoveItem_s
+0x24	36	S2CMessage	Item_ServerSaysRemove	0x0055B2D5	ACCWeenieObject::ServerSaysRemove + ACCWeenieObject::AddContentsToDestructionQueue + CObjectMaint::AddObjectToBeDestroyed (item weenie known) | else GenItemHolder::ServerSaysMoveItem_s
 0x29	41	GameEvent	Social_CharacterTitleTable	0x0055B128	CM_Social::DispatchUI_CharacterTitleTable
 0x2B	43	GameEvent	Social_AddOrSetCharacterTitle	0x0055B10C	CM_Social::DispatchUI_AddOrSetCharacterTitle
-0x52	82	GameEvent	Item_StopViewingObjectContents	0x0055B187	ClientUISystem::SetGroundObject
+0x52	82	GameEvent	Item_StopViewingObjectContents	0x0055B187	ACCObjectMaint::StopViewingObjectContents (preceded by ClientUISystem::SetGroundObject(0,0) + ACCWeenieObject::RecordResponse when the ID is the current ground object)
 0x62	98	GameEvent	Vendor_VendorInfo	0x0055B5BD	ClientUISystem::Handle_VendorInfo
 0x75	117	GameEvent	Character_StartBarber	0x0055B09C	CM_Character::DispatchUI_StartBarber
-0xA0	160	S2CMessage	Character_ServerSaysAttemptFailed	0x0055B342	CObjectMaint::GetWeenieObject
+0xA0	160	S2CMessage	Character_ServerSaysAttemptFailed	0x0055B342	ACCWeenieObject::ServerSaysAttemptFailed (if the weenie is known), then ClientCommunicationSystem::HandleFailureEvent(code, null_string) unless code is 0x1E/0x2B/0x3EF/0x43E/0x46A/0x4CE/0x4CF
 0xA3	163	GameEvent	Fellowship_Quit	0x0055B0F0	CM_Fellowship::DispatchUI_Quit
 0xA4	164	GameEvent	Fellowship_Dismiss	0x0055B0D4	CM_Fellowship::DispatchUI_Dismiss
-0xB4	180	GameEvent	Writing_BookOpen	0x0055B3EA	PageDataList::PageDataList
+0xB4	180	GameEvent	Writing_BookOpen	0x0055B3EA	CM_Writing::SendNotice_OpenBook
 0xB6	182	GameEvent	Writing_BookAddPageResponse	0x0055B4DE	CM_Writing::SendNotice_BookAddPageResponse
 0xB7	183	GameEvent	Writing_BookDeletePageResponse	0x0055B51C	CM_Writing::SendNotice_BookDeletePageResponse
-0xB8	184	GameEvent	Writing_BookPageDataResponse	0x0055B55A	PageData::PageData
-0xC3	195	GameEvent	Item_GetInscriptionResponse	0x0055B638	AC1Legacy::CaseInsensitiveStringBase<AC1Legacy::PStringBase<char> >::CaseInsensitiveStringBase<AC1Legacy::PStringBase<char> >
-0xC9	201	GameEvent	Item_SetAppraiseInfo	0x0055BB5C	AppraisalProfile::AppraisalProfile
+0xB8	184	GameEvent	Writing_BookPageDataResponse	0x0055B55A	CM_Writing::SendNotice_BookPageDataResponse
+0xC3	195	GameEvent	Item_GetInscriptionResponse	0x0055B638	(none: unpacks three strings and destroys them; no handler is called)
+0xC9	201	GameEvent	Item_SetAppraiseInfo	0x0055BB5C	CM_Examine::SendNotice_SetAppraiseInfo
 0x147	327	GameEvent	Communication_ChannelBroadcast	0x0055B73C	CM_Communication::DispatchUI_ChannelBroadcast
 0x148	328	GameEvent	Communication_ChannelList	0x0055B774	CM_Communication::DispatchUI_ChannelList
 0x149	329	GameEvent	Communication_ChannelIndex	0x0055B758	CM_Communication::DispatchUI_ChannelIndex
-0x196	406	GameEvent	Item_OnViewContents	0x0055BA62	PackableList<ContentProfile>::UnPack
+0x196	406	GameEvent	Item_OnViewContents	0x0055BA62	ClientUISystem::OnViewContents
 0x197	407	S2CMessage	Item_UpdateStackSize	0x0055BB0A	ClientObjMaintSystem::UpdateStackSize
-0x19A	410	GameEvent	Item_ServerSaysMoveItem	0x0055B7C8	CObjectMaint::GetWeenieObject
+0x19A	410	GameEvent	Item_ServerSaysMoveItem	0x0055B7C8	ACCWeenieObject::ServerSaysMoveItem (item weenie known) | else GenItemHolder::ServerSaysMoveItem_s
 0x19E	414	S2CMessage	Combat_HandlePlayerDeathEvent	0x0055BABF	ClientCombatSystem::HandlePlayerDeathEvent
 0x1A7	423	GameEvent	Combat_HandleAttackDoneEvent	0x0055B82A	ClientCombatSystem::HandleAttackDoneEvent
 0x1A8	424	GameEvent	Magic_RemoveSpell	0x0055B7AC	CM_Magic::DispatchUI_RemoveSpell
-0x1AC	428	GameEvent	Combat_HandleVictimNotificationEventSelf	0x0055BAD8	ClientCombatSystem::HandleKillerNotificationEvent
-0x1AD	429	GameEvent	Combat_HandleVictimNotificationEventOther	0x0055BAF1	ClientCombatSystem::HandleKillerNotificationEvent
-0x1B1	433	GameEvent	Combat_HandleAttackerNotificationEvent	0x0055B865	AC1Legacy::CaseInsensitiveStringBase<AC1Legacy::PStringBase<char> >::CaseInsensitiveStringBase<AC1Legacy::PStringBase<char> >
-0x1B2	434	GameEvent	Combat_HandleDefenderNotificationEvent	0x0055B912	AC1Legacy::CaseInsensitiveStringBase<AC1Legacy::PStringBase<char> >::CaseInsensitiveStringBase<AC1Legacy::PStringBase<char> >
-0x1B3	435	GameEvent	Combat_HandleEvasionAttackerNotificationEvent	0x0055BA1B	AC1Legacy::CaseInsensitiveStringBase<AC1Legacy::PStringBase<char> >::CaseInsensitiveStringBase<AC1Legacy::PStringBase<char> >
-0x1B4	436	GameEvent	Combat_HandleEvasionDefenderNotificationEvent	0x0055B9D4	AC1Legacy::CaseInsensitiveStringBase<AC1Legacy::PStringBase<char> >::CaseInsensitiveStringBase<AC1Legacy::PStringBase<char> >
+0x1AC	428	GameEvent	Combat_HandleVictimNotificationEventSelf	0x0055BAD8	ClientCombatSystem::HandleVictimNotificationEvent (COMDAT-folded with HandleKillerNotificationEvent at 0x56C410)
+0x1AD	429	GameEvent	Combat_HandleVictimNotificationEventOther	0x0055BAF1	ClientCombatSystem::HandleVictimNotificationEvent (COMDAT-folded with HandleKillerNotificationEvent at 0x56C410)
+0x1B1	433	GameEvent	Combat_HandleAttackerNotificationEvent	0x0055B865	ClientCombatSystem::HandleAttackerNotificationEvent
+0x1B2	434	GameEvent	Combat_HandleDefenderNotificationEvent	0x0055B912	ClientCombatSystem::HandleDefenderNotificationEvent
+0x1B3	435	GameEvent	Combat_HandleEvasionAttackerNotificationEvent	0x0055BA1B	ClientCombatSystem::HandleEvasionAttackerNotificationEvent
+0x1B4	436	GameEvent	Combat_HandleEvasionDefenderNotificationEvent	0x0055B9D4	ClientCombatSystem::HandleEvasionDefenderNotificationEvent
 0x1B8	440	GameEvent	Combat_HandleCommenceAttackEvent	0x0055B84E	ClientCombatSystem::HandleCommenceAttackEvent
 0x1C0	448	GameEvent	Combat_QueryHealthResponse	0x0055B720	CM_Combat::DispatchUI_QueryHealthResponse
 0x1C3	451	GameEvent	Character_QueryAgeResponse	0x0055B704	CM_Character::DispatchUI_QueryAgeResponse
@@ -153,7 +153,7 @@ opcode_hex	opcode_dec	enum	name	handler_va	handler_fn
 0x314	788	GameEvent	Social_SendClientContractTrackerTable	0x0055C81C	CM_Social::DispatchUI_SendClientContractTrackerTable
 0x315	789	GameEvent	Social_SendClientContractTracker	0x0055C800	CM_Social::DispatchUI_SendClientContractTracker
 0xEA60	60000	S2CMessage	Admin_Environs	0x0055C853	CM_Admin::DispatchUI_Environs
-0xF630	63024	S2CMessage	Character_SetPlayerVisualDesc	0x0055C89E	AC1Legacy::CaseInsensitiveStringBase<AC1Legacy::PStringBase<char> >::CaseInsensitiveStringBase<AC1Legacy::PStringBase<char> >
+0xF630	63024	S2CMessage	Character_SetPlayerVisualDesc	0x0055C89E	(no-op: unpacks one string, calls the 3-byte `ret 4` stub 0x508950 on m_pUISystem; 141 folded names, the ClientUISystem one is DisplayUserAlert)
 0xF643	63043	S2CMessage	Character_CharGenVerificationResponse	0x0055C90C	CPlayerSystem::Handle_CharGenVerificationResponse
 0xF651	63057	S2CMessage	Login_AwaitingSubscriptionExpiration	0x0055C8E8	CPlayerSystem::Handle_AwaitingSubscriptionExpiration
 0xF653	63059	S2CMessage	Login_LogOffCharacter	0x0055C960	CPlayerSystem::ExecuteLogOff

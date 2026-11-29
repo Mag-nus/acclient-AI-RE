@@ -251,9 +251,17 @@ replacement, entries leave `waitingBlobs_` (`+0x8`) only through
 `Indicator::CleanupWaitingBlobs` (`0x54A580`), whose only caller is
 `~Indicator` (`0x54A79A`). If a fragment of a multi-fragment ephemeral blob is
 lost, the partial blob stays keyed on that sequence ID and, given the stamp
-comparison above, newer fragments for it are dropped at `0x54A6BB` until the
-connection's `Indicator` is destroyed; whether servers send multi-fragment
-ephemeral messages is unverified. (Added 2026-11-28.)
+comparison above, newer fragments for it are dropped at `0x54A6BB`. But the wedge
+is self-clearing, not permanent: `LHSNewerOrderingStamp` (`0x5AA400`) compares
+the stored and incoming 16-bit stamps modulo 65536 against a `0x7FFF` threshold,
+so once an incoming stamp runs `>= 0x8000` ahead of the stuck one the stored
+blob reads as the *newer* side and the replace branch at `0x54A6C1` evicts it. A
+single-fragment ephemeral blob completes on first sight and so can never wedge.
+The client never originates an ephemeral blob — `Proto_UI::SendBlob` stamps only
+`0x23––`/`0x03––`, never the bit-63 ephemeral flag — so a wedge needs a
+server that marks a message over 448 bytes (more than one fragment) ephemeral.
+(Added 2026-11-28; corrected 2026-11-28, third pass: the earlier "until the
+`Indicator` is destroyed" was too strong.)
 
 ### Reassembly
 
@@ -281,6 +289,12 @@ size to `448*(numFrags−1) + blobFragSize − 16` when the tail arrives.
 **Queue 3 is outbound only** — `Proto_UI::SendToWeenie` constructs
 `NetBlob(buf, size, 3)` (acclient.c:373919), but no receive queue 3 is
 registered.
+
+**Queue 2 has a producer and no consumer** (candidate). `Client::InitNet` creates
+receive queues 2, 10, 9, 4 and 5, but only 4, 5, 9 and 10 are handed to a system
+that drains them (logon, DAT/`CLCache`, `UIQueueManager`, `SmartBox`); nothing
+reads `netQueues_[2]`. Whether any inbound server message is routed to group 2 is
+unknown. (Added 2026-11-28, third pass.)
 
 ### Per-object ordering
 
@@ -371,6 +385,13 @@ Envelopes are stripped first: `WOrderHdr::UnPack` (acclient.c:713868) expects
 `0xF7B0` plus `iid_` and `stamp_` (12 bytes); `OrderHdr::UnPack` (716801) expects
 `0xF7B1` plus `stamp_` (8 bytes). `HandleOrderingForBlob` (395454) routes.
 
+The routing has a dead arm. `NetBlobIDUtils::GetOrderingType` (`0x5AA320`) masks
+the blob ID with `0x1F000000`, and `UIQueueManager::UseTime` compares that result
+with `0x80000000` (`0x55D382`, 11.6096 `0x55E0A2`) to pick the ephemeral slot —
+a value the mask can never produce, so `UIQueueManager::ProcessEphemeralNetBlob`
+(vtable `+0x28`) is never reached from there; only `HandleOrderingForBlob` is.
+(Added 2026-11-28, third pass.)
+
 | Opcode | Message |
 |---|---|
 | `0x03` | AllegianceUpdateAborted |
@@ -433,9 +454,17 @@ Envelopes are stripped first: `WOrderHdr::UnPack` (acclient.c:713868) expects
 | `0x314` / `0x315` | contract trackers |
 | `0xEA60` (60000) | `CM_Admin::DispatchUI_Environs` |
 
-Direct messages: `0xF630` rent (corrected 2026-11-28: a no-op in 2013 — its
-handler unpacks a string and calls `0x508950`, a bare `ret 4` that the decompiler
-labels `RecvNotice_UpdateRentPayment` but that 140 PDB names share), `0xF643`
+`0xA0` does more than the row shows: after `ACCWeenieObject::ServerSaysAttemptFailed`,
+it filters seven codes (`0x1E`, `0x2B`, `0x3EF`, `0x43E`, `0x46A`, `0x4CE`,
+`0x4CF`; the `je` chain at `0x55B37F`–`0x55B3C7`) straight to the default,
+bypassing `ClientCommunicationSystem::HandleFailureEvent` for those. `0xC3`
+(`Item_GetInscriptionResponse`) unpacks three strings and destroys them with no
+handler. (Added 2026-11-28, third pass.)
+
+Direct messages: `0xF630` (corrected 2026-11-28, third pass: not "rent" — that
+label is just one of the 140 folded names at `0x508950`; ACProtocol names this
+`Character_SetPlayerVisualDesc`. A no-op in 2013: the handler unpacks one string
+and calls `0x508950`, a bare `ret 4`), `0xF643`
 CharGenVerificationResponse, `0xF651`
 SubscriptionExpiration, `0xF653` LogOff, `0xF655` CharacterDelete, `0xF658`
 CharacterSet, `0xF659` CharacterError, `0xF7C1` AccountBanned, `0xF7CA` /
@@ -642,6 +671,13 @@ for `connect(`, `listen(`, `accept(`, `WSAConnect`, `WSASocket`, or
 `SOCK_STREAM`; only `sendto` (369190) and `recvfrom` (369964). Confirmed
 identically in the 6.95 decompilation (368631) and the 2015 11.6096 build
 (372510).
+
+Every raw datagram also passes through a plugin wire-logging hook: an indirect
+call right after `recvfrom` in `SharedNet::ReadNextPacket` (`0x542602`) and after
+`sendto` in `SharedNet::SendBuff` (`0x541B8D`). These are the `acpl.dll` /
+`pl.dll` `LogWireDataReceived` / `LogWireDataSent` callbacks, so an attached
+logging plugin sees the full on-wire byte stream in both directions. (Added
+2026-11-28, third pass.)
 
 (Note the enum `{fe_tcp, be_tcp, fe_udp}` at acclient.h:4871–4873 — a
 configuration enum with no TCP code behind it.)

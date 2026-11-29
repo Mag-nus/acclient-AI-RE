@@ -1389,10 +1389,10 @@ EmoteType	118	0x76	SetFloatStat_EmoteType	hex
 EmoteType	119	0x77	AddContract_EmoteType	hex
 EmoteType	120	0x78	RemoveContract_EmoteType	hex
 EmoteType	121	0x79	InqContractsFull_EmoteType	hex
-EnchantmentMask	3912021	0x3BB155	Multiplicative	dec (unverified)
-EnchantmentMask	3912021	0x3BB155	Additive	dec (unverified)
-EnchantmentMask	3912021	0x3BB155	Vitae	dec (unverified)
-EnchantmentMask	3912021	0x3BB155	Cooldown	dec (unverified)
+EnchantmentMask	1	0x1	Multiplicative	pdb-corrected
+EnchantmentMask	2	0x2	Additive	pdb-corrected
+EnchantmentMask	4	0x4	Vitae	pdb-corrected
+EnchantmentMask	8	0x8	Cooldown	pdb-corrected
 EnchantmentRegistryFlags	1	0x1	LifeSpells	hex
 EnchantmentRegistryFlags	2	0x2	CreatureSpells	hex
 EnchantmentRegistryFlags	4	0x4	Vitae	hex
@@ -2011,7 +2011,7 @@ ItemType	1048576	0x100000	Service	hex (mask attr)
 ItemType	2097152	0x200000	MagicWieldable	hex (mask attr)
 ItemType	4194304	0x400000	CraftCookingBase	hex (mask attr)
 ItemType	8388608	0x800000	CraftAlchemyBase	hex (mask attr)
-ItemType	33554432	0x2000000	CraftFletchingBase	hex (mask attr)
+ItemType	16777216	0x1000000	CraftFletchingBase	pdb-corrected
 ItemType	67108864	0x4000000	CraftAlchemyIntermediate	hex (mask attr)
 ItemType	134217728	0x8000000	CraftFletchingIntermediate	hex (mask attr)
 ItemType	268435456	0x10000000	LifeStone	hex (mask attr)
@@ -2137,10 +2137,10 @@ MovementType	6	0x6	MoveToObject	hex
 MovementType	7	0x7	MoveToPosition	hex
 MovementType	8	0x8	TurnToObject	hex
 MovementType	9	0x9	TurnToPosition	hex
-NetAuthType	0	0x0	Undef	dec (unverified)
-NetAuthType	1	0x1	Account	dec (unverified)
-NetAuthType	2	0x2	AccountPassword	dec (unverified)
-NetAuthType	40000002	0x2625A02	GlsTicket	dec (unverified)
+NetAuthType	0	0x0	Undef	hex (binary-checked)
+NetAuthType	1	0x1	Account	hex (binary-checked)
+NetAuthType	2	0x2	AccountPassword	hex (binary-checked)
+NetAuthType	1073741826	0x40000002	GlsTicket	hex (binary-checked)
 ObjectDescriptionFlag	1	0x1	Openable	hex (mask attr)
 ObjectDescriptionFlag	2	0x2	Inscribable	hex (mask attr)
 ObjectDescriptionFlag	4	0x4	Stuck	hex (mask attr)
@@ -4429,8 +4429,8 @@ StanceMode	313	0x139	ThrownShieldCombat	hex
 SubscriptionStatus	0	0x0	No_Subscription	hex
 SubscriptionStatus	1	0x1	AsheronsCall_Subscription	hex
 SubscriptionStatus	2	0x2	DarkMajesty_Subscription	hex
-SubscriptionStatus	3	0x3	ThroneOfDestiny_Subscription	hex
-SubscriptionStatus	4	0x4	ThroneOfDestiny_Preordered	hex
+SubscriptionStatus	4	0x4	ThroneOfDestiny_Subscription	pdb-corrected
+SubscriptionStatus	8	0x8	ThroneOfDestiny_Preordered	pdb-corrected
 SummoningMastery	0	0x0	Undef	hex
 SummoningMastery	1	0x1	Primalist	hex
 SummoningMastery	2	0x2	Necromancer	hex

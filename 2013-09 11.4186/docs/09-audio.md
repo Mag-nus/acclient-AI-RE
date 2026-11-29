@@ -192,9 +192,17 @@ acclient.c:385195, 385164); if the node has N variants, pick one with
 `Random::RollDice(0,1)` scaled to `N−1`. That is the randomized-variant
 mechanism. The chosen entry's `probability_` is then rolled against
 `SoundManager::PlayProbability` (`rand() / 32767 < p`, acclient.c:383121), so a
-sound can legitimately not play at all — and since the test is strict, even
-p = 1.0 fails one roll in 32,768. (Corrected 2026-11-28: the multiplier at
-`0x7CAF50` is 1/32767, not 2^-15.)
+sound with p below 1 can legitimately not play at all. (Corrected 2026-11-28:
+the multiplier at `0x7CAF50` is 1/32767, not 2^-15.)
+
+(Corrected 2026-11-28, third pass: this went on to say that, the test being
+strict, p = 1.0 fails one roll in 32,768. It never fails.) The constant at
+`0x7CAF50` is the float `0x38000100`, which is exactly 2^-15 + 2^-30, so the
+largest roll is 32767 × that = 1 − 2^-30. The compare at `0x5500F5`–`0x5500FE`
+is strict (`roll·c < p` plays), and 1 − 2^-30 is still below 1.0. The product is
+exact at the 53-bit FPU precision the client runs at
+(`_control87(0x10000, 0x30000)` at `0x401133`; device creation keeps it with
+`D3DCREATE_FPU_PRESERVE`).
 
 This is worth stating more strongly than "bias". `Random::RollDice` (105532) is
 `rand() * (hi − lo) + lo`, and `Random::rand()` (105458) is an L'Ecuyer combined
@@ -333,6 +341,19 @@ point, and it plays from a **file path**, not the DAT.
 
 So there is **no MIDI music** in the shipped client.
 
+(Added 2026-11-28, third pass.) One piece of it is still created in every
+client, and it is shared between clients. `midiSetup` — which
+`SoundManager::Init` always calls (`0x550652`) — creates a **named** auto-reset
+event, `"Wait For Buffer Return"`, whenever `midiOutGetNumDevs` reports a
+device: `CreateEventA(NULL, FALSE, FALSE, name)` at `0x5537F7`, string
+`0x7CB308` (11.6096 `0x554417`, string `0x7CC0C0`). Because the event has a
+name, every client running in the same session holds the same kernel object.
+`midiStop` waits on it for up to 2000 ms after `midiOutReset`
+(`0x5532AE`–`0x5532C7`), and `MidiProc` sets it (`0x553656`, `0x553694`), so a
+signal raised in one client can end another client's wait early. No effect on
+play was established; this is recorded because it is an object all running
+clients share.
+
 **But an earlier draft went further and was wrong.** It claimed "no streaming
 audio of any kind, and no MP3, OGG, or WMA decode." The client contains a live
 **DirectShow** player: `MovieTheatre::Init` (acclient.c:724263) does
@@ -450,11 +471,25 @@ initialised. An **untested** lever is to make `SoundSetup` return 0 at once:
 `51 56 57` → `33 C0 C3` at VA `0x552E70` / file `0x152E70` (11.4186) or VA
 `0x553A90` / file `0x153A90` (11.6096). That leaves `pDirSound` NULL, so
 `SoundBuf::SoundBuf` skips `Create` and no wave is loaded
-(`0x552D27`–`0x552D30`). It has not been run. One known side effect:
-`SoundManager::Init` calls `srand(time(NULL))` only after the sound check
-succeeds (`0x550657` `call 0x552E10`, `jne`, then `time`/`srand` at
-`0x550666`–`0x550675`). With the patch, the CRT `rand()` stays unseeded, so every
-patched client gets the same sequence. (Added 2026-11-28.)
+(`0x552D27`–`0x552D30`). It has not been run.
+
+(Corrected 2026-11-28, third pass: this named a side effect — that with the
+patch the CRT `rand()` stays unseeded, so every patched client gets the same
+sequence. There is no such side effect.) `SoundManager::Init` does call
+`srand(time(NULL))` only after the sound check succeeds (`0x550657`
+`call 0x552E10`, `jne`, then `time`/`srand` at `0x550666`–`0x550675`), but that
+is one of three `srand` sites. `ClientNet::ClientNet` seeds unconditionally
+(`0x54640E`–`0x546414`; 11.6096 `0x546FCE`), and it runs from `Client::InitNet`,
+before `InitUI`. The third site is `PerlinNoise::Init`. So a patched client is
+seeded like any other.
+
+(Added 2026-11-28, third pass.) `Sound.PlaySoundOnlyWhenActive` defaults to 1:
+`SoundManager::s_bPlaySoundOnlyWhenActive` (`0x81F07C`) is initialised to 1 in
+`.data`. It is tested against `Device::m_bIsActiveApp` (`0x837197`) in
+`PlaySoundInternal`, `PlaySoundA` and `PlaySoundFromCenter`. So with several
+clients running, only the one in the foreground makes sound unless the
+preference is turned off. Like the three "Disabled" flags it gates playback
+only; it does not stop waves being decoded and buffered.
 
 Constants: `SoundManager::VOL_MIN = −50` dB (acclient.c:45626),
 `VOL_MIN_DIST_SQ = 25.0` (acclient.c:793567),

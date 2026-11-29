@@ -98,6 +98,18 @@ creates them: `D3DXCreateMeshFVF` (`0x5EE7E5`) → `D3DXCreateMesh` (`0x5ECC87`)
 through the mesh's own copy of the device pointer (`[ebx+0x230]`), not
 `RenderDeviceD3D+0x468`, so the enumeration could not see it.)
 
+(Added 2026-11-28, third pass.) The `CreateVertexDeclaration` call sites are now
+enumerated. A search of `.text` for `call [reg+0x158]` finds five in each
+build. Three are in D3DX and call the slot on the mesh's device pointer
+(`[reg+0x230]`): `GXTri3Mesh::UpdateSemantics` at `0x5E5CB7` (11.4186
+`0x5E47BD`), `GXTri3Mesh<ushort>::Resize` at `0x5E8001` (11.4186 `0x5E6E96`) and
+`GXTri3Mesh<uint>::Resize` at `0x5E8CF7` (11.4186 `0x5E7BC7`). The other two
+(`0x4F092F` and `0x6A97DB`; 11.4186 `0x4EFC9F` in
+`gmStatManagementUI::ListenToElementMessage` and `0x6A887B` in
+`CM_Item::SendNotice_ShowPendingInPlayer`) are `thiscall`s through game
+objects' own vtables, not device calls. No `mov reg,[reg+0x158]` is followed by
+a call through that register. The search covers those two encodings only.
+
 Rendering is therefore fixed-function transform and lighting with multitexturing.
 The `vs_1_1`, `vs_2_0` and `ps_2_0` strings each occur exactly once — those live
 in the statically linked D3DX shader-profile tables and are not referenced by

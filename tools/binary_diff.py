@@ -61,6 +61,18 @@ LIMITS -- state these when quoting a number
   different function counts as identical. Bound this by checking that call
   edges land where the function mapping predicts (96.9% did; the residual is
   dominated by COMDAT-folded bodies that legitimately match several sites).
+* Relocated operands are masked wholesale, so a function whose only change is
+  WHICH global it references also counts as identical. This is not hypothetical:
+  CPhysicsObj::track_object_collision and CPhysicsObj::report_collision_end read
+  PhysicsTimer::curr_time in 11.4186 and Timer::cur_time in 11.6096, are
+  byte-identical otherwise, and are NOT among the 46 this tool prints. To catch
+  that class, compare each relocated operand's target delta with its
+  neighbours', or propagate a 2013->2015 map through every reference.
+* The rel32 rule masks the last 4 bytes of ANY call/jmp/jcc of >= 5 bytes, which
+  also zeroes the disp32 of indirect calls such as `call [eax+0x80]` (2,586
+  non-relocated sites in functions >= 32 bytes). A changed virtual slot would
+  be invisible. A stricter rule (E8/E9/0F 8x rel32 only) still yields exactly
+  46 on this pair, so nothing is hidden this way here.
 * Only functions present in the 11.4186 PDB are enumerated. Functions that
   exist only in the newer build are invisible to this comparison.
 * Functions under 32 bytes are excluded; they fold too aggressively to

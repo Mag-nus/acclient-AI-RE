@@ -36,6 +36,17 @@ Three of the 46 carry no behavioural change at all — two are instruction
 scheduling and one is enum renumbering. They differ at byte level and nowhere
 else.
 
+**Two more functions changed behaviour without any change to their code bytes.**
+(Added 2026-11-28, third pass.) `CPhysicsObj::track_object_collision`
+(`0x00513F10` → `0x00514A10`) and `CPhysicsObj::report_collision_end`
+(`0x00514620` → `0x00515120`) are byte-identical in the two builds apart from one
+relocated operand: they read `PhysicsTimer::curr_time` (`0x008EDE60`) in 11.4186
+and `Timer::cur_time` (`0x008379A8`) in 11.6096. Every relocation-masked
+comparison zeroes that operand, so every diff behind this document reported them
+identical. They are a separate category and are not added to the 46, which
+remains the count of functions whose *code* changed. The gameplay effect was not
+analysed. See §7.
+
 That only 46 functions changed across two years is itself the finding: late-era
 development was overwhelmingly data-driven, through the server and the DAT files,
 and touched the client only where a new enum value, property ID, opcode or
@@ -92,6 +103,12 @@ disappears. That is the method behind every number in this document.
 
 Two independent analyses converged on the same answer using this approach,
 which is the main reason to trust it.
+
+Masking has a cost of its own (Added 2026-11-28, third pass). A function whose
+only change is *which* global it references compares identical, because the
+operand that changed is one of the masked dwords. Two such functions exist, and
+`tools/binary_diff.py` masks slightly more than the rule above describes. Both
+limits are set out in §7.
 
 ---
 
@@ -208,7 +225,7 @@ what licenses reusing the 2013 analysis.
 | UI framework (`UIElement*`, `UIRegion`, `UIElementManager`, `MediaMachine`) | 710 | **0** |
 | Object maintenance (`CObjectMaint`, `ACCObjectMaint`, `ACCWeenieObject`) | 116 | **0** |
 | Audio (`SoundManager`, `CSoundTable`, `Ambient`) | 47 | **0** |
-| Physics (`CPhysicsObj`, `CTransition`, `CSphere`, `CObjCell`, `CMotionTable`, …) | 354 | 3 — all three in `CMotionInterp`, on jump gating |
+| Physics (`CPhysicsObj`, `CTransition`, `CSphere`, `CObjCell`, `CMotionTable`, …) | 354 | 3 — all three in `CMotionInterp`, on jump gating. Two more, in `CPhysicsObj`, differ only in a relocated data operand and are not among the 46 (§7; added 2026-11-28, third pass) |
 | Network (`SharedNet`, `NetPacket`, `NetBlob`, `FlowQueue`, `Indicator`, dispatch) | 199 | 2 — `ClientFlowQueue` ctor and the message dispatcher |
 
 > **Correction (2026-11-28).** The *Functions* column could not be reproduced
@@ -249,14 +266,25 @@ Specific results worth calling out, each verified individually:
 ## 4. Translating addresses between the builds
 
 There is **no single constant offset.** The shift varies through `.text` as the
-inserted code accumulates, and it is not monotonic: it starts at about `+0x360`,
-falls to `+0x1A0` and `+0xE0`, peaks at `+0x10B0` and ends at `+0xED0` (table
-below) — across 471 distinct step values. (Corrected 2026-11-28: this previously
-said the shift grows monotonically from `+0x360` to `+0x1000`.) Measured on the 7,540
-functions that match at a unique site (a figure that does not reproduce:
-re-measurement on 2026-11-28 found about 9,750–9,800 unique-site matches at ≥ 32 B,
-depending on whether distinct bodies or PDB procs are counted), 98.4% of consecutive steps are
-non-decreasing.
+inserted code accumulates, and it is not monotonic: it starts at 0 (the first
+five unique-site functions, `0x00401000`–`0x004011B0`, did not move), its
+dominant value is `+0x360` in the first range of the table below, it falls to
+`+0x1A0` and `+0xE0`, peaks at `+0x10B0` and is `+0xED0` in the last range, and
+the last unique-site function (`0x00791110`) sits at `+0xF10`. There are 223
+distinct delta values in all. (Corrected 2026-11-28: this previously said the
+shift grows monotonically from `+0x360` to `+0x1000`. Corrected 2026-11-28, third
+pass: it then said the shift starts at about `+0x360` and ends at `+0xED0`,
+across 471 distinct step values. Those two figures are the dominant deltas of
+the first and last table rows, not the first and last values, and the 471 does
+not reproduce.) Measured on the 9,796 functions that match at a unique site,
+98.64% of consecutive steps (9,662 of 9,795) are non-decreasing. The counting
+rule: distinct `(VA, length)` PDB procs of ≥ 32 bytes, relocated dwords and
+`E8`/`E9`/`0F 8x` rel32 displacements masked, relocations required at the same
+offsets in both builds. The count is 9,784 if bytes under a relocation in either
+build are ignored without that requirement, which is how
+`tools/binary_diff.py` treats relocations. (Corrected 2026-11-28, third pass:
+this previously gave 7,540 functions and 98.4%, with a re-measured range of
+9,750–9,800.)
 
 | 2013 VA range | Dominant delta |
 |---|---|
@@ -399,8 +427,10 @@ Nothing was removed in any of them.
 |---|---|
 | `UIQueueManager::ProcessNetBlobData` | Dispatches **170** server→client message IDs, up from 168. Added `0x317` and `0x318`; nothing removed. The top-level pivot moves from `cmp edx,0x276` to `cmp edx,0x27A` |
 
-Each new opcode carries a single string payload and is routed by a new 160-byte
-dispatcher — `0x006A56F0` → `Handle_Communication__TransientString`, and
+Each new opcode carries a single string payload and is routed by a new
+dispatcher of 145 bytes of code, 160 with alignment padding (corrected
+2026-11-28, third pass: this said "160-byte") — `0x006A56F0` →
+`Handle_Communication__TransientString`, and
 `0x006A5790` → `Handle_Communication__PopUpString`. Both target handlers are
 themselves byte-identical to 11.4186, so this is new plumbing into existing
 display paths, not a new message format.
@@ -408,8 +438,9 @@ display paths, not a new message format.
 Confirmed directly in the binaries: the instruction `cmp eax,0x317` occurs
 **exactly once** in 11.6096 and **zero times** in 11.4186, and likewise for
 `0x318`. The two dispatchers have no 11.4186 counterpart at all. (Corrected
-2026-11-28: they are not the only such functions — at least six more are new in
-11.6096; see §7.)
+2026-11-28: they are not the only such functions — six more are new in
+11.6096; see §7. Corrected 2026-11-28, third pass: this said "at least six"; the
+list of eight is complete.)
 
 **Neither opcode appears in the community protocol reference.** Its `GameEvent`
 enum tops out at `0x315` (`Social_SendClientContractTracker`), with `0x312`
@@ -553,6 +584,16 @@ builds decode to different commands — `0x10F` is `NextMonster` in 2013 and
 `SkillHealOther` in 2015. That makes the renumbering a protocol change, not only
 a constant change.
 
+A fourth copy of the IDs shifted with them (Added 2026-11-28, third pass.)
+`ACCmdInterp::InitializeEmoteInputActionHash` (`0x0058B510` → `0x0058C340`,
+byte-identical) registers the emote commands from a run of ID constants in
+`.rdata` that it references one at a time. The 28 of them at ordinal `0x10F` or
+above — `SnowAngelState` to `HaveASeat`, 2013 `0x007E34D4`–`0x007E3540`, 2015
+`0x007E45A4`–`0x007E4610` — each changed by +3 in place, and each still names the
+same command. (The third-pass report gave this as a 30-entry table at 2013
+`0x007E34CC`. The two entries at `0x007E34CC` and `0x007E34D0`, `WoahState` and
+`WindedState`, are below the boundary and did not change.)
+
 `CMotionInterp` was recompiled against the new values, which accounts for the
 shifted range above. Its two *semantic* additions are that jumping is now also
 blocked during `Sanctuary` (`0x10000057`) and `AI_TelegraphCast` (`0x1000019B`),
@@ -598,8 +639,10 @@ They differ at byte level and nowhere else.
 
 ## 6. Where the 2013 notes need a footnote
 
-Only three items in `../../2013-09 11.4186/docs/` need qualifying, and two of them
+Only five items in `../../2013-09 11.4186/docs/` need qualifying, and two of them
 are corrections to the 2013 document itself rather than 2013-vs-2015 differences.
+(Corrected 2026-11-28, third pass: this said three. Four were already listed
+below, and the timer reference is a fifth.)
 
 **`11-memory-leak-investigation.md` §8b — the vtable labels are inverted.**
 `0x007E3EA0` is the vptr written at `object+0` (the `ACCWeenieObject` vtable,
@@ -626,9 +669,18 @@ affected is `NextMonster` (`0x0900010F` → `0x09000112`). This is the only
 constant in the whole comparison that silently changed meaning rather than being
 added; check it against any tool or keybinding table that hardcodes command IDs.
 
+**`01-physics.md` — two `CPhysicsObj` collision functions read a different
+clock.** (Added 2026-11-28, third pass.) `CPhysicsObj::track_object_collision`
+and `CPhysicsObj::report_collision_end` read `PhysicsTimer::curr_time` in 11.4186
+and `Timer::cur_time` in 11.6096. Their instructions are otherwise identical, so
+neither is one of the 46 (§7). What that does to collision reporting was not
+analysed.
+
 Everything else in `01-physics.md` describes byte-identical code — `CPhysicsObj`,
 `CTransition`, `CSequence`, `CObjCell`, `CMotionTable` and the collision
-primitives all have zero changed functions.
+primitives all have zero functions whose code changed. (Corrected 2026-11-28,
+third pass: this said "zero changed functions", which the two `CPhysicsObj`
+functions above contradict.)
 
 Everything else — physics, rendering, audio, DAT resources, networking,
 cryptography, the client core and the UI framework — describes byte-identical
@@ -648,8 +700,19 @@ That exclusion hides real changes (Added 2026-11-28): 234 functions under 32
 bytes differ between the builds. They are 117 pairs of per-`.obj` initializers
 setting `LOWEST_DATA_RATE` `0x400` → `0xFD0` and `HIGHEST_DATA_RATE` `0x7FFF` →
 `0x80000` (e.g. 2013 `0x006C2C70` vs 2015 `0x006C3B40`), and the 10-entry
-data-rate ladder table changed as well. All of it is inert in the client, which
-never reads these globals; server-side use is unverified.
+data-rate ladder table changed as well. All of it is inert in the client;
+server-side use is unverified. (Corrected 2026-11-28, third pass: this said the
+client "never reads these globals", which is not strictly so.) Each
+`LOWEST_DATA_RATE` is read exactly once, by a third 11-byte initializer in the
+same `.obj` (`mov eax,[LOWEST]` / `mov [copy],eax` / `ret`, e.g. 2013
+`0x006C2C90`) that copies it to a global nothing else references. No
+`HIGHEST_DATA_RATE` is read at all, and no copy of the ladder has a relocated
+reference. 169 `.obj`s carry the constants: 117 through the 234 changed
+initializers, and 52 as static `.data` pairs that changed in place. Each of the
+169 has its own 40-byte copy of the ladder in `.rdata`. (One `LOWEST_DATA_RATE`,
+2013 `0x0083E6F8`, also has its address taken, at `0x00760BEA`, as the end
+pointer of the array that precedes it; that loop reads downward from
+`[edi-4]` and never reads the constant.)
 
 > **The 46 changed functions are verified; the denominator they are quoted
 > against is not.** A later re-derivation reproduced the changed set exactly —
@@ -677,15 +740,19 @@ derived by matching normalised bytes and then confirmed against
 `../acclient.c`, the name-stripped decompilation of this exact binary, where the
 derived addresses appear as `sub_XXXXXX` entry points.
 
-Two limits on what "identical" means here, stated plainly:
+Four limits on what "identical" means here, stated plainly (the second and
+third were added 2026-11-28, third pass):
 
 **Call targets are masked.** A function whose only change was calling a different
 function would be counted identical. To bound this, every resolvable call edge in
 the matched set was checked against the function mapping: of 30,566 edges, 96.9%
-land exactly where the mapping predicts. The residual 3.1% is dominated by the
-13% of functions whose bodies occur at several sites after code folding, where
-the mapping is ambiguous by construction — so 3.1% is an upper bound on genuine
-callee changes, not a measurement of them.
+land exactly where the mapping predicts. The residual 3.1% is dominated by
+functions whose bodies occur at several sites after code folding, where the
+mapping is ambiguous by construction — so 3.1% is an upper bound on genuine
+callee changes, not a measurement of them. (Corrected 2026-11-28, third pass:
+this put those multi-site functions at 13%. That does not reproduce and
+conflicts with §4: under the strict rule, 10,004 of the 20,271 functions of
+≥ 32 bytes, 49%, have bodies that occur at more than one site.)
 
 A later check closed that bound (Added 2026-11-28): of 43,530 direct call edges
 from functions of ≥ 32 bytes mapped `exact` or `verified` in
@@ -694,18 +761,155 @@ every one is a COMDAT fold or a mapping mislabel except `AllegianceHierarchy::Co
 → `Add`, whose callee is itself one of the 46. No change hides in call targets
 alone.
 
+Those two figures were measured against the symbol table as it stood before the
+third pass corrected it, so they are a property of that table as much as of the
+binaries. The third pass therefore repeated the check without the table
+(Corrected 2026-11-28, third pass). Both `.text` sections were cut at function
+entries and a one-to-one 2013 → 2015 map was propagated from 12,530 unique-body
+seeds through every call target and relocated operand. In the 38,384
+body-identical pairs that map covers, all **85,370** rel32 call and jump edges
+land on the mapped counterpart, and so do all but three of the **92,655**
+relocated operands. The three exceptions are the operand sites in the two
+`CPhysicsObj` functions described next. So the conclusion stands on a
+measurement that does not depend on the table: no change hides in call targets,
+and exactly one hides in data-reference targets.
+
+**Relocated operands are masked.** (Added 2026-11-28, third pass.) A function
+whose only change is *which* global it references is also counted identical,
+and on this pair that is not hypothetical. `CPhysicsObj::track_object_collision`
+(`0x00513F10` → `0x00514A10`, 190 bytes) and `CPhysicsObj::report_collision_end`
+(`0x00514620` → `0x00515120`, 349 bytes) decode to the same instructions in both
+builds, with relocations at the same offsets. What differs is one operand. In
+11.4186, `mov edx,[0x008EDE60]` / `mov eax,[0x008EDE64]` at `0x00513F70` and
+`fld qword [0x008EDE60]` at `0x005146BD` read `PhysicsTimer::curr_time`. In
+11.6096 the same instructions, at `0x00514A70` and `0x005151BD`, read
+`0x008379A8`, which is `Timer::cur_time` (2013 `0x008369A8`).
+`PhysicsTimer::curr_time` still exists in 11.6096, at `0x008EEE70`: 35 relocated
+references to it remain, against 37 in 11.4186, and references to
+`Timer::cur_time` went from 229 to 231. The two are separate clocks with
+separate writers: in 11.4186 the stores to `PhysicsTimer::curr_time` are in
+`CPhysics::CPhysics`, `CPhysicsObj::update_object`, `update_position` and
+`animate_static_object` and one static initializer, and the stores to
+`Timer::cur_time` are in `Timer::Init`, `set_time` and `update_time`.
+
+These two are behavioural changes that are not among the 46. They form a
+separate category: functions whose code is unchanged and whose data reference
+is not. The third pass found them by propagating a one-to-one 11.4186 → 11.6096
+map through every call target, relocated operand and data pointer, and found no
+others. A narrower re-check made when this was written agrees: pairing every
+relocated operand that points outside `.text`, in the functions that
+`symbol_transplant_11.6096.tsv` maps as `exact`, `verified` or `mapped` and that
+have a PDB length (34,612 functions, 72,524 operands, 23,333 distinct 11.4186
+targets), exactly one 11.4186 target maps to two 11.6096 addresses — this
+double, through its two dwords — and these two functions are the only ones
+involved. That re-check does not cover the 46, rows of the other confidence
+classes, or pointers held in data. What the change does in play was not
+analysed.
+
+**The tool masks more than rel32.** (Added 2026-11-28, third pass.)
+`tools/binary_diff.py` zeroes the last four bytes of *every* `call`, `jmp` or
+`jcc` of five bytes or more. That covers the rel32 displacements it is meant to
+cover, and also the disp32 of indirect calls such as `call [edx+0x90]`: 2,586
+sites whose dword is not relocated, counted over the 20,271 distinct
+`(VA, length)` procs of ≥ 32 bytes. A changed virtual-slot offset would
+therefore be invisible to the tool. Nothing hides that way on this pair. Under
+the stricter rule — relocated dwords plus `E8`/`E9`/`0F 8x` rel32 only,
+relocations required at the same offsets — the same 20,271 procs split into
+9,796 found at exactly one site, 10,004 found at several, 425 with no unmasked
+run of four bytes to search on (each found at the address the unique-site map
+predicts, within `0x4000`), and 46 found nowhere. Those 46 are the same 46.
+
 **Only 2013-side functions were enumerated.** A function that exists only in
 11.6096 cannot appear in this comparison. Two such functions are known from the
-opcode analysis (`0x006A56F0` and `0x006A5790`, 160 bytes each), and at least six
-more were found later (Added 2026-11-28): the Hear PK Deaths accessor pair
+opcode analysis (`0x006A56F0` and `0x006A5790`, 145 bytes of code each, 160 with
+padding), and six more were found later (Added 2026-11-28): the Hear PK Deaths
+accessor pair
 (`0x005D4740`/`0x005D4750`), the spew-box colour setter `0x00466D20` called from
 `gmSpewBoxUI::Update`, the `AllegianceHierarchy::Add` validity helper
 `0x005B7F80`, and the string-ID initializers for
 `ID_CharacterInfo_Enlightenment_Tiers` and `ENLIGHTENMENT`
 (`0x006F2BF0`/`0x006F2E30`). Of the eight, six have no matching body in 11.4186,
-and the two initializers hash strings that 11.4186 lacks. With them the `.text` growth is
-fully attributed: the stretches of code holding the 46 changed and these eight
-new functions grew by exactly 3,856 bytes, and COMDAT reordering everywhere else
-nets to zero. (Corrected 2026-11-28: this previously said the two dispatchers
-and the 46 accounted for a few hundred bytes and the remainder was
-unattributed.)
+and the two initializers hash strings that 11.4186 lacks. (Corrected 2026-11-28,
+third pass: this said "at least six more". The list is complete at eight.)
+
+| 11.6096 VA | Code bytes | Padded | What it is | Reached from |
+|---|---|---|---|---|
+| `0x00466D20` | 338 | 352 | UI property helper: names two properties `0x19` and `0x1B` through `BaseProperty::SetPropertyName` and applies the caller's value through vtable slots `+0x9C`, `+0xF8` and `+0xD4` | `gmSpewBoxUI::Update` (`0x004D6B12`), which passes the new RGBA constant at `0x0081C5A0` |
+| `0x005B7F80` | 68 | 80 | `AllegianceHierarchy::Add` validity helper, including `m_total <= 40000` | `AllegianceHierarchy::Add` (`0x005B8038`) |
+| `0x005D4740` | 13 | 16 | Hear PK Deaths getter, `(options2_ >> 25) & 1` | `CPlayerSystem::OnAction` (`0x005631D5`), `Handle_Communication__TextboxString` (`0x005815E9`) |
+| `0x005D4750` | 64 | 64 | Hear PK Deaths setter, bit 25 of `options2_` | `CPlayerSystem::OnAction` (`0x005631E3`), `PlayerModule::SetOption` (`0x005D530F`) |
+| `0x006A56F0` | 145 | 160 | Opcode `0x317` string dispatcher | `UIQueueManager::ProcessNetBlobData` (`0x0055D28E`) |
+| `0x006A5790` | 145 | 160 | Opcode `0x318` string dispatcher | `UIQueueManager::ProcessNetBlobData` (`0x0055D2AA`) |
+| `0x006F2BF0` | 19 | 32 | String-ID initializer for `ID_CharacterInfo_Enlightenment_Tiers`; stores the result at `0x00840220` | initializer-table pointer at `0x00810F5C` |
+| `0x006F2E30` | 19 | 32 | String-ID initializer for `ENLIGHTENMENT`; stores the result at `0x00840268` | initializer-table pointer at `0x00810FA4` |
+
+(Table added 2026-11-28, third pass.) "Padded" is the distance to the next
+function entry; the eight total 896 bytes. That the list is complete is a
+third-pass measurement: the one-to-one map described above pairs every 11.6096
+code chunk with an 11.4186 chunk except these eight. The sizes, the callers and
+the arithmetic below were re-derived separately when this was written; the
+completeness was not. The BinDiff-ported decompilation labels `0x005B7F80`
+`AllegianceHierarchy::GetPatron`, which it is not.
+
+With the eight, the `.text` growth is fully attributed, in three terms
+(Corrected 2026-11-28, third pass):
+
+| Term | Bytes |
+|---|---|
+| The 46 changed functions, padded size in 11.6096 minus padded size in 11.4186 (22 grew, 24 kept their padded size, none shrank) | +3,264 |
+| The eight new functions, padded | +896 |
+| The `int3` fill ahead of the page-aligned block at 2013 `0x00607000` / 2015 `0x00608000`, 2,160 → 1,856 bytes | −304 |
+| **`.text` virtual size, 3,739,088 → 3,742,944** | **+3,856** |
+
+The wording this replaces said that the stretches of code holding the 46 and
+the eight new functions "grew by exactly 3,856 bytes" and that everything else
+"nets to zero". The total was right and the attribution was not: it is +3,264
+and +896, less the 304 bytes by which the fill shrank. (That wording was itself
+a 2026-11-28 correction of a statement that the two dispatchers and the 46
+accounted for a few hundred bytes and the remainder was unattributed.)
+
+### The data sections, classified
+
+(Added 2026-11-28, third pass.) The function comparison says nothing about
+`.rdata` and `.data`. The third pass followed every relocated pointer in the
+paired code into those sections and walked the data between paired addresses
+byte by byte. Its result is that every differing byte falls into one of the
+classes below, with nothing left unexplained. Each class was re-checked
+individually against the binaries when this section was written. That the list
+is complete is the third pass's measurement and was not re-derived.
+
+**Changed in place** — same position once the layout shift is removed:
+
+| What | Where | Change |
+|---|---|---|
+| Data-rate ladder, one copy per `.obj` | 169 copies in `.rdata`, none with a relocated reference | `7FFF 4000 2FD0 2000 FD0 CB2 A00 800 600 400` → `80000 80000 80000 40000 20000 10000 7FFF 4000 2000 FD0` |
+| Static `LOWEST_DATA_RATE` / `HIGHEST_DATA_RATE` pairs | 52 pairs in `.data` | `0x400`, `0x7FFF` → `0xFD0`, `0x80000` |
+| Three command-ID tables | 2013 `0x007C73E8`, `0x007C7D38`, `0x00804450` | 37 dwords in each. The tables are indexed by ordinal, so what differs in place is the high byte wherever the command at that ordinal now belongs to a different namespace |
+| Emote command-ID constants | 2013 `0x007E34D4`–`0x007E3540` | 28 dwords, each +3 (§5) |
+| `CombatSystem::ElementalModPKModifier` | 2013 `0x00822C50` | 0.25 → 0.5 (§5) |
+| `SideBySideVitals` → `StretchUI` | 2013 `0x00804EF4` | option key string replaced where it stood (§2); the slot shrinks from 20 bytes to 12 |
+| Import RVAs | the IAT and the import directory, lookup and hint/name tables | `.rdata` moved up by `0x1000`; names and order are unchanged (§2) |
+| Debug directory and RSDS record | 2013 `0x00792620`; GUID at `0x008072BC`, path at `0x008072D4` | timestamp, record size (`0x4F` → `0x4E`) and record address in the directory; GUID and PDB path in the record (§2) |
+
+**Structural** — bytes inserted, removed or moved:
+
+| What | Where (11.6096 unless stated) |
+|---|---|
+| New strings | the fifteen inserted ASCII strings and three wide strings of §2 |
+| Four more commands | three name pointers inserted at index `0x10F` and one appended at `0x19B` in the name table; four IDs, `0x10000198`–`0x1000019B`, appended to each of the three ID tables |
+| Two initializer-table pointers | `0x00810F5C` → `0x006F2BF0`, `0x00810FA4` → `0x006F2E30` |
+| One RGBA constant, `{1.0, 1.0, 0.0, 1.0}` | `0x0081C5A0`; one reference, from `gmSpewBoxUI::Update` |
+| One unreferenced dword, `0x27` | `0x007E5794` |
+| 16 bytes of new BSS | the shift of BSS addresses steps from `+0x1000` to `+0x1008`, `+0x100C` and `+0x1010` between 2013 `0x0083E894` and `0x0083F25C`. The second and third steps are the string-ID globals at `0x00840220` and `0x00840268`; the first, 8 bytes, falls among the globals that `gmCharacterSettingsUI::InitOptions` references (2013 `0x0083E894`–`0x0083EA50`). Alignment absorbs all 16 before 2013 `0x008F7600`, which is why `.data`'s virtual size did not change |
+| Link-order moves, contents unchanged | read-only COMDAT data referenced at a different place relative to its neighbours; vtables in the sixteen cases examined, e.g. the `ElementDesc` vtable (2013 `0x0079BD34`, where the PDB folds it with `NonDBObjElementDesc`'s → 2015 `0x00801F74`) and the 16-byte `D3DXTex::CCodecDXT` vtable (2013 `0x007ECE08` → 2015 `0x007EE1B4`). No slot that could be checked points to a non-corresponding function |
+| Alignment padding | 4-byte zero fills added or removed between items in `.rdata`; 8 and 16 bytes of page-end padding removed in `.data` |
+
+One item of the third-pass report did not hold as worded. It lists an
+11,224-byte `.rdata` block that "moved unchanged" (2013 `0x007ED0EC` → 2015
+`0x007EE1C4`). The block is identical apart from its relocated pointers, but its
+shift, `+0x10D8`, is the same as that of the data on both sides of it. What
+changed position there is the 16-byte `CCodecDXT` vtable, which starts 740 bytes
+before the block in 11.4186 and immediately before it in 11.6096.
+
+`.data1` differs only inside its 389 relocated dwords, and `.rsrc` is covered in
+§2.

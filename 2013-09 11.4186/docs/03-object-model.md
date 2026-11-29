@@ -64,8 +64,12 @@ were previously attributed to `CreateObject`.)
 
 If `set_description` fails (for example, a missing motion table), `CreateObject`
 skips `AddObject` (`je` at `0x5589F9`; the 2015 function is `0x5594B0`) but still
-returns the physics object, which is then in no `CObjectMaint` table. No trigger
-was found with retail DATs. (Added 2026-11-28.)
+returns the physics object. Only that physics object is orphaned — it is in no
+`CObjectMaint` object table; the weenie half was already registered earlier in
+`CreateObject` by `AddWeenieObject` (`0x5589BD`), and `HandleCreateObject` still
+runs `enter_world` on the returned object. No trigger was found with retail DATs.
+(Added 2026-11-28; corrected 2026-11-28, third pass: the weenie is registered and
+`enter_world` still runs; only the physics object is untabled.)
 
 ---
 
@@ -262,16 +266,29 @@ These are separate per-type instantiations, not one template:
 391555 (Bool), 391627 (DataID), 391650 (InstanceID). An earlier draft bolded the
 false claim.
 
-**The level updates call the InstanceID handler** (added 2026-11-28).
+**The level updates call the InstanceID handler** (added 2026-11-28; refined
+2026-11-28, third pass).
 `UpdateStat<Attribute / Attribute_2nd / Skill, ulong>` all call
 `?OnStatUpdated@ACCWeenieObject@@QAEXKK@Z` (`0x58E220`; callers `0x557D5F`,
 `0x557E5F`, `0x557F5F`), the `(ulong, ulong)` overload that the InstanceID update
 also uses (`0x5583C2`). Its switch (`0x58E310` / `0x58E2F8`) writes stat 26 →
 `pwd._monarch`, 32 → `pwd._house_owner_iid` and 44 → `pwd._pet_owner`
-unguarded, and stats 2 and 3 → `_containerID` / `_wielderID` on objects the
-player does not own. So a skill-level update for skill 26, 32 or 44 overwrites
-those IDs. Whether servers send the level-only opcodes (735/736, 741/742,
-745/746) is unverified.
+**unguarded**, while stats 2 and 3 → `_containerID` / `_wielderID` pass a guard
+first: the write is skipped when the object is the client's own pending inventory
+request (`prevRequestObjectID`, `0x870EC4`) or is player-owned, which includes
+the player itself (`IsOwnedByObject`, `0x58CEB0`). Consequences: (1) the
+**private** forms target the player, so they are player-owned and write nothing
+through the guarded cases 2/3 — the constantly arriving private vital updates are
+harmless. (2) Only skill IDs reach 26/32/44, so it takes a *skill*-level update
+for skill 26, 32 or 44 (not an attribute level) to overwrite those IDs, and even
+then the fields are read in few places: `_monarch` only through the radar-blip
+shape (`IsAllegianceMember`, `0x58C630`), `_house_owner_iid` in the hook checks
+(`ItemHolder::CheckHookStatus`, `CanMoveInto`), `_pet_owner` nowhere meaningful.
+(3) The heavier case is a **public** `0x2E6` / `0x2EA` overwriting the container
+or wielder of an object the player does not own. There is no intended overload:
+of the fifteen `UpdateStat<…>` instantiations only the seven that take a scalar
+value call `OnStatUpdated`; the other eight emit no such call. Whether servers
+send the level-only opcodes (735/736, 741/742, 745/746) is unverified.
 
 `WTimeStamper` (acclient.h:40374) / `ACWTimeStamper` (40381) hold a
 `PHashTable<ulong,uchar>` plus `char _house_ts`; the derived class adds nothing.
@@ -421,6 +438,14 @@ ListAvailableHouses 624.
 with no repeat time, `"Done (<delta> to Repeat)"` with a pending timer, and
 "Available" once expired — and anything ≥ 4 is a progress counter rendered as
 `stage − 4`.
+
+**Use-after-free in the contract tracker** (added 2026-11-28, third pass).
+`CPlayerSystem::UpdateContractTracker` (`0x55F190`, 11.6096 `0x55FF00`) handles
+opcode `0x315`. When the message carries the delete flag for a tracked contract,
+it frees the hash node through `PackableHashTable<...>::remove` (`0x55F1E9`,
+which calls `operator delete`) and then, still holding the node pointer, writes
+seven dwords into the freed block (`0x55F229`–`0x55F256`). The node is read and
+written after release. Static only; not triggered at runtime.
 
 `QuestTable` / `QuestProfile` (36725, 36681) have **zero occurrences anywhere in
 `acclient.c`**, prototypes included. The `questflag` hits at 210750/211147 are

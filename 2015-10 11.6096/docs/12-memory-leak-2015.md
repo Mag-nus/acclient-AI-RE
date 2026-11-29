@@ -41,8 +41,8 @@ Two entries that are **not** leaks but belong on the same page:
 
 | Item | Why it matters |
 |---|---|
-| **`Palette::releasePalette` double-frees** (§0b) | Calls the deleting destructor twice where `DBObj::Release` calls it once. Masked today only because leak #1 keeps every palette's count above zero. **Once the increments are removed it runs on the hot path** — ordinary object teardown, every ObjDescEvent, and PalShift cleanup — because each palettized surface's reference is the last one released and it goes through `releasePalette`. **The six-byte patch alone is unsafe; apply all three sites.** (Corrected 2026-11-28: this row previously called the double free unreachable on the teardown path.) |
-| System RAM is structurally unreclaimable (§4) | `m_bIsThrashable` defaults false and both periodic purge paths require it. The device-reset path `GraphicsResource::PurgeResources` (`0x446BD0` in 11.4186) and the out-of-video-memory path `DiscardResourceBytes` (`0x447270` in 11.4186) also exist, but like the others they release only the D3D-side payload. Nothing the client does returns system memory, which converts every leak above from transient to permanent |
+| **`Palette::releasePalette` double-frees** (§0b) | Calls the deleting destructor twice where `DBObj::Release` calls it once. Masked today only because leak #1 keeps every palette's count above zero. **Once the increments are removed it runs on the hot path** — ordinary object teardown, every ObjDescEvent, and PalShift cleanup — because the reference held by a part's copied surface is the last one released and it goes through `releasePalette`. **The six-byte patch alone is unsafe; apply all three sites.** (Corrected 2026-11-28: this row previously called the double free unreachable on the teardown path.) |
+| System RAM is structurally unreclaimable (§4) | `m_bIsThrashable` defaults false and both periodic purge paths require it. The device-reset path `GraphicsResource::PurgeResources` (`0x446BD0` in 11.4186) and the out-of-video-memory path `DiscardResourceBytes` (`0x447270` in 11.4186) also exist. `DiscardResourceBytes` is VRAM-only; `PurgeResources` also drops the system-memory texture shadows (`RenderTextureD3D::PurgeResource`, `0x6953B0` in 11.4186), which are rebuilt on restore. Neither responds to memory pressure. (Corrected 2026-11-28, third pass: this said both release only the D3D-side payload.) Nothing the client does returns system memory, which converts every leak above from transient to permanent |
 
 Latent, no reachable trigger today: `RenderSurface::Create`,
 `RenderSurfaceD3D::CreateD3DSurface`, `RenderTextureD3D::CreateD3DTexture`,
@@ -152,13 +152,27 @@ count reaches exactly zero:
 |---|---|
 | `CPartArray::SetPalette` (11.6096 `0x00519940`) → overload B, one palette per base palette ID, stored in `m_pals[i]` | `CPartArray::DestroyPals` (`0x00518D40`) → one `releasePalette` per slot, then nulls it |
 | … then `CPhysicsPart::UsePalette` (`0x0050E9A0`) on **every** part using that base ID: `shiftPal` takes one `copyRef` (`0x0050EA1B`) | `~CPhysicsPart` (`0x0050ED40`) → `DBObj::Release` via vtable `+0x14` at `0x0050ED50` (single delete) |
-| … and, inside the same call, `CSurface::UsePalette` → `CSurface::SetPalette` on each of the part's copied surfaces: one `copyRef` per textured surface (`0x00536BFF`), stored at `surf+0x70` | `CPhysicsPart::RestoreSurfaces` (`0x0050E200`) → `releaseCustomSurface` → surface destructor → `CSurface::Destroy` → **`releasePalette`** at `0x00536F4D` |
+| … and, inside the same call, `CSurface::UsePalette` → `CSurface::SetPalette` on each of the part's copied surfaces: one `copyRef` per copied surface (`0x00536BFF`), stored at `surf+0x70` | `CPhysicsPart::RestoreSurfaces` (`0x0050E200`) → `releaseCustomSurface` → surface destructor → `CSurface::Destroy` → **`releasePalette`** at `0x00536F4D` |
 | `ClientCharGenState::ClientCharGenState` → overload A | `~ClientCharGenState` (`0x00564700`) → one `releasePalette` |
 | `PalShift::MakeNewSurface` (`0x00500EA0`) → factory reference, plus the surface's own `copyRef` via `CSurface::UsePalette` | `PalShift::CleanupSurface` (`0x005004C0`) → one explicit `releasePalette(surf+0x70)` *and* `releaseCustomSurface` → `CSurface::Destroy` → a second `releasePalette` |
 
-Every copied textured surface qualifies. The copy constructor (`0x00536E40`)
-turns handler 1 into 4, and `DBObj::DBObj` zeroes `+0x20`. `CSurface::UsePalette`
-(`0x00536C60`) requires `+0x20 == 0` and handler 4 or 2.
+Every copied surface qualifies. The copy constructor (`0x00536E40`) turns
+handler 1 into 4, and `DBObj::DBObj` zeroes `+0x20`. `CSurface::UsePalette`
+(`0x00536C60`) requires only `+0x20 == 0` and handler 4 or 2, and
+`CSurface::Serialize` sets handler 1 on every surface it loads (11.4186
+`0x0053673D`). (Third pass, 2026-11-28: this said "textured" surface; the test
+does not look at whether the surface has a texture.)
+
+Which parts get the palette at all is decided in `CPartArray::SetPalette`: a
+part is given it when one of its surfaces has a matching original palette ID
+(`DetermineBasePal`, 11.4186 `0x0050DC80`). Then every copied surface of that
+part holds a reference.
+
+Two further reference takers exist and balance (added in the third pass): the
+surface copy constructor takes a `copyRef` on the *source* surface's own palette
+(`0x00536F1B`; a cache palette, not a manufactured one), and
+`CPhysicsPart::MorphToExistingObject` takes one with `call [edx+0x10]` (11.4186
+`0x00518DEC`).
 
 Unpatched, the factory's extra increment leaves every one of these palettes at 1
 after its last holder lets go, so it is never freed. With the increment removed,
@@ -269,10 +283,14 @@ surface, and surfaces release through `releasePalette`. All addresses are
    `CSurface::Destroy`, which calls `releasePalette` at `0x00536F4D` (−1 per
    surface).
 
-So when a part has any palettized surface — which is the normal case, since
-palette shifting exists to recolour textures — the final decrement executes
-`releasePalette`'s doubled delete at `0x0053ED72` / `0x0053ED7B`. The same holds
-on two other paths:
+So whenever any part received the palette, the final decrement is a surface's,
+and it executes `releasePalette`'s doubled delete at `0x0053ED72` /
+`0x0053ED7B`. If *no* part matched, the `m_pals` slot is the sole holder and
+`DestroyPals` in step 1 performs the doubled delete itself. Either way the
+last release goes through `releasePalette`, so the hazard does not depend on
+DAT content. (Third pass, 2026-11-28: this previously read "when a part has any
+palettized surface, which is the normal case".) The same holds on two other
+paths:
 
 - `CPartArray::DoObjDescChangesFromDefault` (`0x00519FB0`). It is not a cold
   path: it runs on every server `0xF625` ObjDescEvent. The chain is
@@ -282,7 +300,18 @@ on two other paths:
 - `PalShift::CleanupSurface`, whose second release is `CSurface::Destroy`'s.
 
 `~ClientCharGenState` (`0x00564700`) holds the sole reference and releases it
-with a single `releasePalette`.
+with a single `releasePalette`, so under the six-byte patch it double-deletes
+too (1 → 0 inside `releasePalette`).
+
+**One ordering does end in `DBObj::Release`** (third pass; medium-high
+confidence): the paper doll. `gmPaperDollUI::RedressCreature` (11.4186
+`0x004A3BC0`) builds a copy of the player with `makeObject` and
+`MorphToExistingObject`, which *shares* the surface objects, then runs
+`DoObjDescChangesFromDefault` on the copy. `RestorePalette` on the copy
+therefore strips the palette from the player's own surfaces, and on that
+object's later `CPartArray::Destroy`, `shiftPal` is the last reference and is
+deleted once. It is narrow (the player's own object after a redress), the
+counts still balance, and it does not rescue the six-byte patch.
 
 None of these functions are among the 46 that changed between builds, so 11.4186
 behaves identically (`CPartArray::Destroy` `0x005192A0`, `~CPhysicsPart`
@@ -319,9 +348,21 @@ stack-neutral.
 > **Why the 6-byte patch is reported stable — unexplained.** The published patch
 > changes only the two `inc` sites and is reported to run stably across 15
 > clients, with allocation reaching equilibrium. By the analysis above it should
-> execute the doubled delete on most palette releases: at the published rate,
-> about 40 per minute per client. Static analysis cannot explain why that has not
-> been observed to crash.
+> execute the doubled delete once per manufactured palette, at its final
+> release: at the published rate, about 40 per minute per client. Static
+> analysis cannot explain why that has not been observed to crash.
+>
+> **Static facts that bear on it** (third pass, 2026-11-28):
+> - `Palette`'s destructor chain ends in `DBObj::~DBObj`, which stores the
+>   `DBObj` vtable (`0x007961E0`; 11.4186 `0x007951E0`) at `+0` just before
+>   `operator delete`. If that dword survives the free, slot `+0x18` is
+>   `DBObj`'s deleting destructor (`0x00415710`), which frees the 72-byte block
+>   a second time. The 8 KB colour buffer is freed once only.
+> - `operator delete` is `jmp [0x0079227C]` in 11.4186, into MSVCR70.dll.
+>   Nothing in the image wraps the allocator or fills freed memory.
+> - The image is subsystem 4.0, has no load-config directory, and imports
+>   neither `HeapSetInformation` nor `HeapCreate`.
+> - A second thread exists: the `CLCache` worker.
 >
 > The second call reads the vptr from freed memory and then frees the same
 > pointer again. One hypothesis, **not verified**: the heap leaves the freed
@@ -621,9 +662,13 @@ is never set on a leaf `RenderSurface`.
 >    (11.4186 `0x0054F130`, inherited into `RenderDeviceD3D`'s vtable slot `+0xC`)
 >    does `new(0x120)` and calls `RenderSurface::RenderSurface` directly. It is
 >    dispatched from 14 sites, including two in `IconData::RenderIcons`, so every
->    composited icon creates leaf surfaces. The RenderTexture/RenderSurface
->    constructors are also reached from their DB allocators, so "a single
->    caller" undercounts.
+>    composited icon creates leaf surfaces. (Corrected 2026-11-28, third pass:
+>    this item also said the RenderTexture/RenderSurface constructors are
+>    reached from their DB allocators. They are referenced there only on a
+>    `DBCache::IsRunTime() == 0` branch the client does not take: the `DBCache`
+>    constructor sets that flag to 1, and at run time the allocators jump to the
+>    D3D factories. So no leaf `RenderTexture` is built at run time, as the text
+>    above originally said.)
 > 2. **`GraphicsResource::PurgeResources`** (11.4186 `0x00446BD0`, run on device
 >    reset and `FlushGraphicsResources`) **has no thrashable test**. It does reach
 >    the stub, and flags the resource lost.
@@ -651,7 +696,7 @@ returns immediately unless `UIElement::IsVisible` (`0x004603A0`) is true.
 >   the item onto `m_listUIItemCache` at `this+0x690` (`0x004E41DC`–`0x004E41E2`).
 >   It never deletes the item.
 > - `InternalCreateItem` (`0x004E4200`) pops from that cache first.
-> - The cache is drained only by the destructor.
+> - The cache is freed only by the destructor.
 > - `ItemList_AddItem` reuses the first WAITING slot.
 > - `OnVisibilityChanged` also runs the trim when the panel is shown.
 >
@@ -939,9 +984,12 @@ the three; this is the loot-correlated leak.
 `weenie_object_table` (`this+0xB4`) and call `0x0058F300` on each entry. The
 original's slot-0-only sweep then does no harm. Frees both the stranded
 `IconData` and the `ACWTimeStamper`. **Unevaluated side effect (noted
-2026-11-28):** `ObjectBeingDeleted` also calls `Remove()` and
-`AddObjectToBeDestroyed` on the object's contents. Calling it during the bulk
-sweep has not been analysed for re-entrancy into the table being walked.
+2026-11-28):** `ObjectBeingDeleted` also calls `Remove()` on the object itself
+and `AddObjectToBeDestroyed` on its content IDs. Calling it during the bulk
+sweep has not been fully analysed. Partial evaluation from the third pass:
+`Remove()` reaches the plugin (`APIManager::GetACPlugin` → `call [ecx+0x28]`)
+and UI notices; `AddObjectToBeDestroyed` writes `this+0x158`, `+0x15C` and
+`+0x1E4`, not the `weenie_object_table` being walked.
 
 **Fix 3** — detour `ItemList_DeleteItem` (`0x004E4C70`) and `ItemList_Flush`
 (`0x004E49F0`); call `UIRegion::ClearImage` (`0x006A0660`) on the widget before
@@ -957,8 +1005,21 @@ fixing anything. This is unchanged in 11.6096
 ### 4.6 Code cave, if you insist on in-place patching
 
 `DwExceptionFilter` at **`0x006B6760`** (1292 bytes, file offset `0x002B6760`)
-is the best choice, exactly as in 11.4186. An xref scan across the whole image
-finds:
+is the best choice, exactly as in 11.4186.
+
+> **Added 2026-11-28, third pass: the cave holds 43 relocation fixup sites**
+> (`0x006B676A`…`0x006B6C66`; 11.4186 `0x006B582A`…`0x006B5D26`). The loader
+> leaves them alone while the image loads at `0x00400000`, which is what this
+> EXE does by default (`DYNAMICBASE` is clear). If the image were ever rebased,
+> for example by a system-wide mandatory-relocation policy, the loader would add
+> the delta to those 43 dwords and corrupt code written over them. Patch code
+> that uses absolute addresses depends on the preferred base anyway; just be
+> aware the dependence is there. A whole-image scan (rel32 at any alignment,
+> relocated dwords, raw dwords) confirms the cave is otherwise unreferenced:
+> exactly one relocated dword points into its range, the dead `push` at
+> `0x006B6D40`.
+
+An xref scan across the whole image finds:
 
 | Candidate | VA | Size | References | Safe? |
 |---|---|---|---|---|
@@ -1087,7 +1148,9 @@ failed this test despite being byte-identical.
 Use it, take instruction boundaries from a disassembler rather than a byte
 scanner, and the ambiguity disappears. Across the two images that method finds
 **only 46 functions changed, over 99.5% identical** (among functions of 32 bytes
-or more; 117 pairs of smaller per-object initializers also changed, see doc 13);
+or more; 117 pairs of smaller per-object initializers also changed, and two more
+functions changed only a data reference, which this method cannot see; see
+doc 13);
 four successive heuristics
 reported 2.7%, 3.5%, 40.2% and 0.84% of functions changed, and every one of them
 was wrong. See `13-client-differences-2013-vs-2015.md` for the full comparison.
@@ -1108,3 +1171,18 @@ additions are marked "(Added 2026-11-28)". The substantive changes:
 
 The full record, including what was and was not independently re-checked, is in
 `VERIFICATION-2026-11-28.md` at the repository root.
+
+**Third pass (2026-11-28).** A different model then reviewed the second pass
+adversarially. It re-enumerated every taker and releaser of a palette reference
+in both builds and scanned the whole image for anything targeting the patched
+bytes: the hot-path double free and the safety of the 15-byte patch both stand.
+Corrected in place, marked "third pass":
+
+- the allocator detail in the leak-5 correction (§0c);
+- the claim that both extra reclaim paths are VRAM-only (§0);
+- "textured surface" where the test covers every copied surface (§0b).
+
+Added: the paper-doll ordering, the static facts bearing on why the six-byte
+patch runs, the relocation fixups inside the code cave (§4.6), and a partial
+evaluation of Fix 2's side effects (§4.5). The record is Part 2 of
+`VERIFICATION-2026-11-28.md`.

@@ -198,8 +198,17 @@ reads `randa/randb/randc`. Here `randrsl[]` is **all zeros**, so:
 **Effective key space is 32 bits, not the 8192 bits ISAAC's state implies.** Two
 connections sharing a seed produce identical keystreams.
 
-`QTIsaac::srand` (629881) would have seeded properly but is **dead** — no call
-sites; it exists only as vtable slot 2.
+`QTIsaac::srand` (629881) would have seeded properly but is **dead**. It has no
+direct call sites and exists only as vtable slot 2 (`0x7FDABC` + 8), and nothing
+calls that slot: `QTIsaac` objects are constructed in exactly one place,
+`CryptoSystem::CryptoSystem` (`0x65FC3D`), and the only virtual calls made on
+them use slot 0 (the destructor, from `~CryptoSystem`), `+0x4` (`randinit`, from
+the constructor and from `srand` itself), `+0xC` (`isaac`, from
+`GetNextCryptoSeed`, `EncryptData` and `randinit`) and `+0x10` (`shuffle`, from
+`randinit`). (Corrected 2026-11-28, third pass: "no call sites" had covered
+direct calls only. The limit of this check is that it covers `CryptoSystem`'s
+and `QTIsaac`'s own functions, which are the only code that holds the pointer
+by name.)
 
 ### 2.4 Keystream consumption and `EncryptData`
 
@@ -262,9 +271,10 @@ shared_base  = 0xdd80c2e508b630998076a9f7319c930d954f2866f53932baa2938467f25ed06
 shared_prime = 0xdd80c2e508b630998076a9f7319c930d954f2866f53932baa2938467f2602bfb
 ```
 
-They are identical in their first 56 nibbles and differ only in the last 8. Note
-the naming is inverted from convention — the "base" is nearly as large as the
-"prime".
+They are identical in their first 58 nibbles and differ only in the last 6
+(`5ed069` against `602bfb`). (Corrected 2026-11-28, third pass: this said 56 and
+8.) Note the naming is inverted from convention — the "base" is nearly as large
+as the "prime".
 
 **But no exchange is ever computed.** Four independent lines of evidence:
 
@@ -282,7 +292,12 @@ the naming is inverted from convention — the "base" is nearly as large as the
    exponentiation is arithmetically impossible without a remainder operation.
 4. **`NetKeyExch` is inert.** It is constructed (373271), given the constant, and
    stored in `ReceiverData::keyExch_` (376380). Every later reference is a
-   destruction. `NetKeyExch::Pack`/`UnPack` (377099/377122) have no call sites.
+   destruction. `NetKeyExch::Pack`/`UnPack` (377099/377122) have no direct
+   call sites. (Corrected 2026-11-28, third pass: this said "no call sites".
+   Both are virtual — slots `+0xC` and `+0x10` of the `NetKeyExch` vtable at
+   `0x7CA718`, which is each function's only relocated reference — so the
+   absence of a direct `call` does not by itself exclude a call through the
+   vtable.)
 
 **Verdict: the shared secret is never computed and never used.** The session keys
 arrive in plaintext instead (§2.6).

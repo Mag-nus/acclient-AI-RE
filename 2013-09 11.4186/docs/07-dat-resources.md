@@ -159,6 +159,36 @@ four-slot array (acclient.c:293450): 0 portal, 1 local, 2 cell, 3 highres.
 `client_local_<lang>.dat` (292277–292285), and `LoadHighResDat` (293657) opens
 `client_highres.dat`. `CLCache::GetDiskController` (292490) routes by slot.
 
+(Added 2026-11-28, third pass: from here to the search-order paragraph.) **How
+each DAT is opened.** Four values of the open-flag word are read: 2 expandable,
+4 read-only, 8 create, `0x10` recreate on a pack-version mismatch
+(`DiskController::InitFile`, `0x671448`–`0x6714B2`). In the table `ro` is the
+cache's read-only byte, `CLCache+0x1EC`, which defaults to 1 — so by default
+every DAT is opened read-only.
+
+| DAT | Opened by | Flags | Flag site, 11.4186 / 11.6096 | If the open fails |
+|---|---|---|---|---|
+| portal | `CLCache::Init`, from `Client::InitDatabase` | `2 \| 4·ro` | `0x4F9EB6` / `0x4FAA56` | message box `0xC9` (`0x412DBE`); `InitDatabase` returns false and startup fails |
+| local | `CLCache::SetLanguageInternal`, from `InitDatabase` through `DBCache::SetLocalLanguage` | `3 \| 4·ro` | `0x4F8D6C` / `0x4F990C` | found but `InitFile` fails: `InitDatabase` returns false with no message, a silent exit. Not found (or unknown language): message box `0xCA` first (`0x4F8D09`, `0x4F8AF3`) |
+| cell | `CLCache::SetRegion`, from `CLCache::OnServerInterrogation` | `3 \| 4·ro`, plus 8 only when the file is not found | `0x4F8889` / `0x4F9429` | message box `0xC9`, then `Turbine::Debug::Abort`, which ends in `_exit(0)` (`0x4FA5C7`–`0x4FA5D4`) |
+| highres | `CLCache::LoadHighResDat`, from `OnServerInterrogation` | `2 \| 4·ro` | `0x4FA2E3` / `0x4FAE83` | skipped silently, whether the file is missing or `InitFile` fails |
+
+"Fails" means the function returns false, for whatever reason; only the local
+row distinguishes a missing file. No path retries a failed open.
+
+`DiskDev::Open_File` (`0x676D20`) maps flag 4 to
+`GENERIC_READ` (read-write otherwise), always passes `FILE_SHARE_READ`, and uses
+`OPEN_EXISTING` unless flag 8 is set (`0x676D9E`–`0x676DD5`). So with the
+default setting any number of clients can share one DAT directory, while a
+client opened read-write shuts the others out. On the command line
+`-rodat <any value>` — `on` and `off` included — means read-write; see
+`14-command-line-arguments.md` in the 11.6096 documents.
+
+Each file is located by `LookFile::LookForFile` (`0x671960`), in this order: the
+path it was handed, if any; the current directory; the directory named by the
+environment variable `PROJECT_DAT`; and last an `HKLM` registry value, if the
+caller set a key. Whether any caller sets one was not traced.
+
 `CThreadsafeDiskController` is `operator new(0x788)` = 1928 bytes, with the
 `SharedCriticalSection` at **+1872 = 0x750** and a `CMostlyConsecutiveIntSet` at
 +1908 (acclient.c:293522–293529) — so the `DiskController` really is 0x750 bytes.
@@ -454,6 +484,53 @@ Surface 50 / 200, Wave 3 / 15, SoundTable 2 / 6 (acclient.c:92331–92332,
 92388–92389, 92415–92416, 92469–92470, 93004–93005). Across all 65
 registrations the ideals sum to 1,304 objects and the maxima to 3,956.
 
+(Added 2026-11-28, third pass: from here to the patch table.) Tightening that
+paragraph:
+
+- **Who overrides the slot.** There are 68 DBObj-family vtables. 59 have the
+  stub at `+0x2C`; nine override it with a `ReleaseSubObjects`: Font, FontLocal,
+  EnumMapper, RenderMesh, RenderMaterial, MaterialInstance, MaterialModifier,
+  RenderTexture and RenderTextureD3D. None of the world-geometry, surface or
+  palette types is among the nine.
+- **Live totals.** 65 is right for the registration table, but only 56 caches
+  are constructed: 46 in `CLCache::Init_Internal` and 10 in
+  `gmCLCache::Init_Internal` (56 calls to `CLOCache::CLOCache`, `0x4FC500`). The
+  nine registered types with no cache (LBO, Instantiation, AnimationHook,
+  MonitoredProperties, WeenieDef, W_TreasureSystem, W_CraftTable, GameEventDB,
+  MutateFilter) are 3 / 15 each, so the live totals are Σideal **1,277** /
+  Σmax **3,821**.
+- **RenderSurface.** Only a `RenderSurface` whose data category is 6 or 10 can
+  be freelisted: on unpack, `RenderSurface::Serialize` sets
+  `m_AllowedInFreeList` to exactly that test (`0x4445AB`–`0x4445BF`). Any other
+  is destroyed on its last release.
+- **Where `Destroy` runs.** `Destroy` is vtable slot `+0x3C`. Besides the
+  destructors it is called at the top of `UnPack` in 13 pack types (CRegionDesc,
+  GfxObjDegradeInfo, CAnimation, CSetup, PhysicsScript, PhysicsScriptTable,
+  CMotionTable, CEnvCell, CLandBlockInfo, CLandBlock, CEnvironment, CSoundTable,
+  Scene), and by `GetFreeObj` on a recycled object (`0x416805`, inside the dead
+  recycle branch described below). The point that matters holds: `FreeObject`
+  does not call it.
+- **One thing is already gone.** `CGfxObj::InitLoad` (`0x5346B0`) prunes the
+  drawing BSP at load (`BSPTREE::RemoveNonPortalNodes`, `0x53A040`). Everything
+  else a `CGfxObj` loaded is kept.
+
+**The freelist is a working cache.** A freelisted object stays in its cache's
+hash. `DBOCache::GetIfInMemory` (`0x416C60`) finds it there, takes it off the
+freelist (slot `+0x4C`) and raises the link count. Because `FreeObject` cleared
+the loaded byte (`0x416713`), `AsyncCache::BlockingGet` (`0x418670`) then makes
+one virtual call, `+0x28`, and sets the byte again (`0x418729`–`0x418748`).
+Nothing is read from disk, and nothing leaks on reuse. Shrinking the freelists
+therefore trades memory for disk reads.
+
+**Freelist patch designs — none has been run.** The original bytes were checked
+in both builds; the effects are read from the code only.
+
+| Design | Site, 11.4186 / 11.6096 | Bytes | Effect, by reading |
+|---|---|---|---|
+| (a) drain after 30 s idle | `0x416829` / `0x416AC9`, `DBOCache::UseTime` | `3B 86 F8 00 00 00` → `83 F8 00 90 90 90` | compares the free count with 0 instead of the ideal size, so a list keeps shrinking, one object per call, whenever its oldest entry has been idle 30 s |
+| (b) no freelists | `0x41671F` / `0x4169BF`, `DBOCache::FreeObject` | `74 1E` → `EB 1E` | every object is destroyed on its last release; any use of a pointer after release would be exposed |
+| constructor variant — **not recommended** | `0x41729F` / `0x41754F`, `DBOCache::DBOCache` | `B0 01` → `B0 00` | clears `m_fKeepFreeObjs` (`+0xF1`), but the same `al` is also stored to `m_fCanKeepFreeObjs` (`+0xF0`) and `m_bFreelistActive` (`+0xF2`), so it clears those two as well |
+
 **The recycle path is dead code in this build.** `GetFreeObj` (83108) has a
 **three-way** condition at 83115–83117: `m_bRecycle`, `m_nFree > m_nIdealSize`,
 and `FreelistRemoveOldest() != 0`. `m_bRecycle` is assigned **0 at all 65
@@ -462,6 +539,8 @@ registration sites** — 50 in `MasterDBMap::InitDBTypeDef_Internal`
 (514938–515316)** — plus two constructor sites and two bulk copies, with **zero**
 nonzero assignments anywhere. The alternate decompilation agrees. Corroborating:
 the sibling `m_bShrink` is set to 1 at 63 sites, so the 0 is deliberate.
+(Added 2026-11-28, third pass.) Re-read in both registration functions:
+`m_bRecycle` is 0 in all 65.
 
 There is no global byte budget — limits are per-type object counts.
 
@@ -475,6 +554,13 @@ Writable cell dats additionally keep an **on-disk LRU**: `LRU_List`
 > `0x671576`; 11.6096 `0x672440`), and both `Restamp_Entry` (`0x671F00`) and
 > `Try_Delete_Oldest` (`0x673BD0`) test that byte first and do nothing when it
 > is clear. The structures exist, but no entry is ever restamped or evicted.
+>
+> (Added 2026-11-28, third pass.) The request for the LRU is inert too.
+> Open-flag value 1 asks for it: the local and cell open sites hard-code it
+> (flags `3 | 4·ro`, §3), and `Client::InitDatabase` passes `cell_lru_f = 1`.
+> Nothing reads it. `DiskController::InitFile`, `CLBlockAllocator::OpenDataFile`,
+> `CreateDataFile` and `DiskDev::Open_File` test only values 2, 4, 8 and `0x10`
+> of that word. Only those four functions were checked.
 
 ---
 
@@ -505,13 +591,19 @@ plus **51 slack** (`size_l / (iBlockSize_ − 4) + 51` at 647189), then either
 `BTree::Try_Delete_Oldest` (647197) if not. (Corrected 2026-11-28: with the LRU
 disabled, that second arm frees nothing; see §8.)
 
-**Possible hang.** The loop (`0x006707B3`–`0x006707D7`) re-tests only the
-free-block count at `+0x71C`. It ignores the return value of both `ExpandFile`
-(`0x006740A0`) and `Try_Delete_Oldest` (`0x00673BD0`). Every dat is opened
-expandable, so in practice it calls `ExpandFile`. If that fails (disk full, a
-file-size limit or similar), or a dat is ever opened non-expandable
-with the LRU dead, nothing changes and `CheckRoom` spins forever. Static analysis
-only; not observed. (Added 2026-11-28.)
+**No hang; a wrong free count instead.** (Corrected 2026-11-28, third pass: this
+paragraph was headed "Possible hang" and said `CheckRoom` spins forever if
+`ExpandFile` fails.) The loop (`0x006707B3`–`0x006707D7`) does re-test only the
+free-block count at `+0x71C`, and it does ignore the return value of both
+`ExpandFile` (`0x006740A0`) and `Try_Delete_Oldest` (`0x00673BD0`). But
+`CLBlockAllocator::ExpandFile` adds `0x100000 / iBlockSize_` to that count at
+`0x6740B4`–`0x6740C4`, before any I/O, and never takes it back, so the loop
+always ends. Every dat is opened expandable (flag value 2 at all four open
+sites, §3), so the `Try_Delete_Oldest` arm is never reached. What a failed
+expansion (disk full, a file-size limit or similar) really leaves is a free
+count larger than the free chain: the block writes stop at the first error
+(`0x674122`–`0x674124`), and the header carrying the inflated count is written
+all the same (`0x67419F`). Static analysis only; not observed.
 
 `CLBlockAllocator::Store_Data` (650531) consumes the free chain and only commits
 `firstFree_` / `iFreeBlocks_` (plus a 0x50-byte header rewrite at offset 320)
@@ -520,6 +612,15 @@ with bit 31 and splices the run onto `finalFree_`.
 
 A failed DDD write is fatal: `CLCache::OnSaveRequestFinished` (296099) calls
 `Turbine::Debug::Abort()`.
+
+(Added 2026-11-28, third pass.) That includes every save attempted in read-only
+mode, which is the default (§3). Every write is gated on the read-only byte at
+`DiskController+5` (`SaveDataEx`, `0x671116`). A DDD data message still queues
+a save; the save fails; and `OnSaveRequestFinished` (`0x4FC310`; 11.6096
+`0x4FCEB0`) shows message box `0xCF` and calls `Turbine::Debug::Abort`
+(`0x4FC347`–`0x4FC354`). So a read-only client exits when the server sends it
+DAT data. To take a server patch, run one client alone and read-write
+(`-rodat 1`). What servers actually send is not known.
 
 ### The iteration handshake
 

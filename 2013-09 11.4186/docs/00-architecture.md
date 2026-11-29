@@ -23,7 +23,8 @@ sequentially on the main thread.
 WinMain
  └─ Client::Init      network, DATs, device, UI
  └─ Client::Run  ──►  while (UseTime())                virtual → gmClient::UseTime:
-                        UIQueueManager::UseTime        drains queue 9 (UI events)
+                        UIQueueManager::UseTime        drains queue 9 (UI events),
+                                                       then ticks the ClientSystems
                         then tail-jumps to Client::UseTime:
                         Timer::update_time
                         Device::DoEventLoop            Win32 pump; returns true to quit
@@ -56,6 +57,9 @@ static evidence allows. See `08-client-core.md` §2. (Corrected 2026-11-28: the
 diagram began at `Client::UseTime` and omitted the `gmClient::UseTime` override
 at 0x4017B0, which calls `UIQueueManager::UseTime` through the manager at
 `gmClient+0x118` and then tail-jumps to `Client::UseTime` at 0x411C40.)
+(Added 2026-11-28, third pass: once the queue is empty,
+`UIQueueManager::UseTime` also calls slot `+0x1C`, `UseTime`, on every
+registered `ClientSystem`; the diagram now says so.)
 
 One correction this forced: earlier drafts put `UIFlow::Update` in the frame
 pump. It is **not** there, and it has no visible caller in any of the four
@@ -74,6 +78,9 @@ caller would need the binary's `.rdata`.
 
 Two timing rules are observable. There is **no frame cap when the window is
 active**; `Device::DoFrameSleep` throttles to roughly 10 fps when inactive.
+The loop itself never pauses: an inactive or minimised client still runs every
+step in the diagram, with only that sleep added to pad the frame to 99 ms; see
+`08-client-core.md` §2. (Added 2026-11-28, third pass.)
 Physics is separately clamped, in two places: `CPhysics::UseTime` returns
 immediately unless 1/30 s has elapsed (the real limiter), and within an object's
 update `MIN_QUANTUM` = 1/30 s gates the remainder after `MAX_QUANTUM` = 1/5 s
@@ -272,8 +279,12 @@ interface. Decal was a supported extension point, not a hack. (Though 16 of thos
 52 methods are `E_FAIL` stubs — the trade and salvage automation surface was
 declared and never finished — and `GetIsOutdoors`, slot 26, is an `E_NOTIMPL`
 stub, `mov eax,0x80004001; ret 8` at 0x559F70, and `IssueChatBarCommand`, slot 4,
-is an unconditional `E_FAIL` at 0x559B90. That makes 18 inert slots of 52. Added
-2026-11-28.)
+is an unconditional `E_FAIL` at 0x559B90. Added 2026-11-28. Corrected
+2026-11-28, third pass: the total given here was 18 inert slots. Walking all 52
+gives 19 that fail unconditionally (`GetCurLoc`, slot 28, had been missed), one,
+`CastSpell`, that always fails through a dependency, and four that return
+`S_OK` and do nothing; 28 are functional. So 24 of the 52 cannot do what they
+are named for. The per-slot table is in `08-client-core.md` §6.)
 
 Details: `02-networking.md`, `04-combat-magic.md`, `08-client-core.md`.
 
@@ -330,8 +341,9 @@ is not: `3437.7467…` is exactly `60 × (180/π)`, a genuine
 degrees-for-radians bug in Turbine's source. The `cos` really runs at load time,
 so the walkable slope limit really is **≈48.38°, not 60°**.
 
-**Duplicate static constants across translation units.** `MIN_QUANTUM` has 100
-identical initializers; the plain `MIN_QUANTUM` global is `0.0` in the static
+**Duplicate static constants across translation units.** `MIN_QUANTUM` has 191
+identical initializers in the binary, 100 of them named in the decompilation
+(corrected 2026-11-28, third pass, from "100 identical initializers"); the plain `MIN_QUANTUM` global is `0.0` in the static
 image but initialized to 1/30 at load, and it is never read — only the
 `_93` and `_97` copies are live. Check that the address you cite is the one being
 read.

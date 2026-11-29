@@ -66,10 +66,29 @@ support, and occlusion queries.
 follow test that same byte (`0x43B9FB`), not the style, so a patch that only
 swaps the style still pads the window as if it were framed. And
 `Device::ChangePresentation` re-applies its own style with
-`SetWindowLongA(GWL_STYLE)` at `0x43A333` (11.6096 `0x43A573`) on every call,
-from `Render::UpdateFromPreferences`, `Device::AllowFullScreenMode` and
+`SetWindowLongA(GWL_STYLE)` at `0x43A333` (11.6096 `0x43A573`) whenever it gets
+past its two early exits, on calls from `Render::UpdateFromPreferences`,
+`Device::AllowFullScreenMode` and
 `Device::ForceDisplayResolution`. A borderless patch at the `Device::Init` site
 alone is therefore undone by the first presentation change.
+
+(Corrected 2026-11-28, third pass: this said the style is re-applied "on every
+call" and listed three routes in.) `ChangePresentation` (`0x43A2D0`; 11.6096
+`0x43A510`) returns before touching the style in two cases: when
+`Render::m_pRenderer` is null (`je` at `0x43A2DE`; 11.6096 `0x43A51E`), and when
+`Device::LoadDisplayPreferences` fails (`je` at `0x43A323`; 11.6096
+`0x43A563`). There is a fourth route in: `Device::Init` registers the function
+itself as the console command `UpdatePresentation` (`push 0x43a2d0` at
+`0x43BCC3`, name string `0x798D74`). Its style is built by
+`and eax,0x7F360000` / `add eax,0x12CA0000` at `0x43A337` / `0x43A33C` (11.6096
+`0x43A577` / `0x43A57C`), which gives `0x92000000` when the presentation's
+`FullScreen` byte is set and `0x12CA0000` otherwise. That is the second style
+site a borderless patch has to change.
+
+(Added 2026-11-28, third pass.) What a style-only patch looks like on screen —
+for instance whether strips of the desktop are left uncovered — is inference.
+The code shows only that the window size is padded by frame metrics when the
+windowed byte is set. Nothing here has been run.
 
 ---
 
@@ -532,6 +551,9 @@ and then generalising — a textbook absence-of-evidence error.
 (acclient.c:366008) applies the user texture-scale shift with a minimum size of 8
 (`ImgTex::min_tex_size`, acclient.c:45327) and uses
 `D3DXFilterTexture(v24, 0, -1, 0x70005)` for mips (acclient.c:366160).
+(Added 2026-11-28, third pass.) The minimum is applied only when the shift is
+non-zero (`cmp ecx,edi` … `je` at `0x53EE50`–`0x53EE54`); the full rule is under
+"Graphics settings" below.
 (Added 2026-11-28.) The texture built there — the system-memory shadow described
 below — gets at most four mip levels, and only for DXT formats (pixel-format
 flag 4, set only for the DXT FourCCs); every other format gets one level
@@ -543,6 +565,20 @@ The clothing and appearance palette system runs through `ImgTex::Combine` /
 `Palette`, possibly shifted per `CPhysicsPart::shiftPal`, is software-expanded to
 ARGB, producing a distinct cached texture keyed by the 64-bit `m_TextureCode` in
 `ImgTex::texture_table` (acclient.c:45397).
+
+(Corrected 2026-11-28, third pass: that cache covers only palettes that come
+from the DAT cache, which the sentence above did not say.) `CreateCombinedTexture`
+(`0x540420`) builds the 64-bit key from the palette and texture IDs only when
+the palette has a cache maintainer (`Palette+0x20`, tested at
+`0x540429`–`0x540434`). A manufactured palette — the product of
+`Palette::makeModifiedPalette`, which is what a recoloured surface carries — has
+none, so its key is 0. A key-0 result is never inserted into `texture_table`:
+the test at `0x5404BD`–`0x5404C1` sends it to `custom_texture_table` instead,
+a `HashSet<ImgTex *>` that holds the texture but cannot match a later request.
+**So recoloured surfaces never share a texture.** Every recoloured surface of
+every object gets its own ARGB texture, with its own system-memory shadow
+(below), and that memory grows with the number of recoloured objects in view.
+The mechanism is read from the binary; the amount has not been measured.
 
 Eviction: `SceneTool::PurgeOldGraphicsResources` (acclient.c:123099–123103)
 purges `GraphicsResource`s older than 120 s, every 5 s, when
@@ -558,16 +594,38 @@ baseline was described as total VRAM.)
 `GraphicsResource::DiscardResourceBytes` (`0x447270`), an LRU purge of
 thrashable resources run on `D3DERR_OUTOFVIDEOMEMORY`, and
 `GraphicsResource::PurgeResources` (`0x446BD0`), run on device reset, which
-ignores the thrashable flag. All three free VRAM only: every texture keeps a
-permanent system-memory shadow at `ImgTex+0x80`. `CreateD3DTexture`
-creates it with `RenderTexture::Create2D` flag 2 (`push 2` at `0x53EF12`), which
-selects `D3DPOOL_SYSTEMMEM`, and marks it not thrashable. The device copy is
-`D3DPOOL_DEFAULT`, there is no `MANAGED` texture path, and
-`ImgTex::PurgeResource` (`0x53E550`) releases `+0x78` and `+0x7C` but never the
-shadow. The byte counters do not show this: `g_nTotalTextureRemoteBytes`
+ignores the thrashable flag. The periodic purge and `DiscardResourceBytes` free
+VRAM only: every texture keeps a system-memory shadow at `ImgTex+0x80`.
+`CreateD3DTexture` creates it with `RenderTexture::Create2D` flag 2 (`push 2` at
+`0x53EF12`), which selects `D3DPOOL_SYSTEMMEM`, and marks it not thrashable. The
+device copy is `D3DPOOL_DEFAULT`, and `ImgTex::PurgeResource` (`0x53E550`)
+releases `+0x78` and `+0x7C` but never the shadow. The byte counters do not show
+this: `g_nTotalTextureRemoteBytes`
 (`0x8F888C`) is only ever adjusted, never read, and it includes the shadows,
 while the ProfilerUI memory fields at `0x8F1400`–`0x8F1438` are only ever read,
-so they always show 0.
+so they always show 0. (Added 2026-11-28, third pass.)
+`g_nTotalSurfaceRemoteBytes` (`0x8F89C4`) is write-only too: its five
+references, all in `RenderSurfaceD3D`, are `add` or `sub`.
+
+(Corrected 2026-11-28, third pass: this said all three paths free VRAM only and
+called the shadow permanent.) `PurgeResources` releases the shadows as well. It
+walks every registered resource, tests only the lost byte at `+8`, and calls
+vtable slot `+8`; it tests no thrashable flag. The shadow is a
+`RenderTextureD3D`, whose slot (`0x800888` + 8) is
+`RenderTextureD3D::PurgeResource` (`0x6953B0`), which goes on to
+`ReleaseD3DTexture`. `PurgeResources` has five direct callers:
+`RenderDeviceD3D::ResetDevice`, `Render::FlushGraphicsResources` (`0x54D650`,
+which `UpdateFromPreferences` calls when a texture-detail preference changes),
+`Render::ShutdownDevice`, `Render::ShutdownRenderingSystem` and
+`Render::StartupRenderingDevice`. So a device reset or a texture-detail change
+drops every shadow, and they are rebuilt on restore: "permanent" means "between
+resets". Neither trigger responds to memory pressure, so the conclusion that
+nothing gives system memory back under pressure stands.
+
+(Corrected 2026-11-28, third pass: this said there is no `MANAGED` texture
+path.) There is one `D3DPOOL_MANAGED` texture. `RenderDeviceD3D::GetD3DResources`
+creates it at `0x5A0B3A`–`0x5A0B50` (`CreateTexture` with pool 1, format
+`0x15`, stored at `+0x7EC`). It is 1×1, so it changes nothing in the accounting.
 
 **`DrawPrimitiveUP` is the primary path, not a fallback.**
 `s_bAllowDrawPrimitiveUP` **defaults to true** (acclient.c:45784) and
@@ -620,12 +678,37 @@ was described as reversing all five.)
 `ImgTex::fLandTextureScale` / `fClipmapTextureScale` / `fRGBATextureScale` /
 `fIndexedTextureScale` mip shifts, then triggers `FlushGraphicsResources`,
 gamma, aspect ratio, or `Device::ChangePresentation` as needed.
-(Added 2026-11-28.) The environment shift is `EnvironmentTextureDetail − 1`, and
-`CreateD3DTexture` applies it before the system-memory shadow is created
-(`0x53EE22`–`0x53EE4E`, floored at `min_tex_size` = 8), so each step cuts both
-the shadow and the VRAM copy about 4× — the most direct RAM lever among these
-settings. Landscape textures shift by `ImageShift` `{0,1,2,4,8}` indexed by
-`LandscapeTextureDetail − 1`.
+(Added 2026-11-28.) The environment shift is derived from
+`EnvironmentTextureDetail`, and `CreateD3DTexture` applies it before the
+system-memory shadow is created (`0x53EE22`–`0x53EE4E`), so each step that
+changes the shift cuts both the shadow and the VRAM copy about 4× — the most
+direct RAM lever among these settings. Landscape textures shift by `ImageShift`
+`{0,1,2,4,8}` (`0x7C638C`), indexed the same way from `LandscapeTextureDetail`.
+
+(Corrected 2026-11-28, third pass: the rule was given as "detail − 1", with no
+clamp, and the 8-pixel floor as unconditional.) Precisely:
+
+- **The stored value is inverted.** The value tables (`0x7CA960`, `0x7CA974`)
+  are `{4,3,2,1,0}` for the choices VeryLow … VeryHigh, so VeryHigh is stored as
+  0 and VeryLow as 4. The texture-detail rows of the preset table above are
+  these stored values.
+- **The shift is `max(v − 1, 0)`** (`test eax,eax` / `jbe` / `dec eax` at
+  `0x54D8F1`–`0x54D904` and `0x54D916`–`0x54D929`). **VeryHigh and High share
+  shift 0**; Medium, Low and VeryLow give 1, 2 and 3.
+- For environment textures that number is the shift: full size at High and
+  VeryHigh, then each dimension halved per step down.
+- For landscape textures it indexes `ImageShift`, so the effective shifts are
+  `{0,0,1,2,4}` for VeryHigh … VeryLow. Low → VeryLow divides each dimension by
+  4 again: 16× in area, not 4×.
+- **The 8-pixel floor** (`min_tex_size`) in `CreateD3DTexture` applies only
+  when the shift is non-zero (`0x53EE50`–`0x53EE54`).
+- (Added 2026-11-28, third pass.) **VeryHigh differs from High in the source
+  art, not the size shift.** `ImgTex::GetSurfaceDID` (`0x53F0E0`) chooses
+  between two source levels through `Render::ShouldDropHighDetail`
+  (`0x54C700`). That keeps the high-resolution level only when the cache reports
+  data subset `0x69466948` (`'HiFi'`, the ID `LoadHighResDat` opens
+  `client_highres.dat` under) **and** `EnvironmentTextureDetail` is stored as 0,
+  i.e. VeryHigh.
 
 Registry and preference keys:
 `Render.{AspectRatio, AutomaticDegrades, BuildingDetailTextures,
@@ -638,7 +721,74 @@ ScreenBrightness, TextureFiltering}`,
 `RenderDeviceD3D.AllowDrawPrimUP`.
 
 Console commands: `@render radius <5-25>` and `@render fov <10-160>`
-(`GraphicsOptions::HandleRenderOption`, acclient.c:146792).
+(`GraphicsOptions::HandleRenderOption`, acclient.c:146792). The radius command
+is a second route to the draw distance, and it is not limited to the six table
+values: it accepts any integer from 5 to 25 (`cmp eax,5; jb` / `cmp eax,0x19;
+ja` at `0x455CAA`–`0x455CB2`; 11.6096 function `0x455D50`) and passes it
+straight to `UIPreferences::ModifyPreference` on the `LandscapeDrawDistance`
+preference (`0x83CE44`). It cannot go below 5, so the INI's `VeryLow` (3) is
+still the smallest radius reachable without changing the table. (Checked
+2026-11-28, third pass.)
+
+(Added 2026-11-28, third pass: everything from here to the end of this section.)
+**Setting these in `UserPreferences.ini`.** The
+dotted name splits at the dot into INI section and key: `UserPreferences::Save`
+(`0x437F30`) calls `WritePrivateProfileStringA(category, key, …)`
+(acclient.c:117423), so `Render.EnvironmentTextureDetail` is
+`EnvironmentTextureDetail` under `[Render]`. The three keys that bear on memory:
+
+| Key, under `[Render]` | Choices, in index order | Stored value |
+|---|---|---|
+| `EnvironmentTextureDetail` | VeryLow, Low, Medium (default), High, VeryHigh | 4, 3, 2, 1, 0 |
+| `LandscapeTextureDetail` | VeryLow, Low, Medium (default), High, VeryHigh | 4, 3, 2, 1, 0 |
+| `LandscapeDrawDistance` | VeryLow, Low, Medium (default), High, VeryHigh, Extreme | 3, 5, 8, 11, 15, 25 |
+
+The defaults are what `SetOverallGraphicsQuality(3)` sets; `Render::Startup`
+calls it before registering the preferences (acclient.c:381967).
+
+**A number in the INI is a 0-based index into the choice list, not a value.**
+`GRPTypedVariableObject::SetFromString` (`0x435870`) first compares the text
+with each choice name. If none matches it runs `strtol`, and a result below 0,
+or at or above the number of choices, becomes index 0 (`0x4358C3`–`0x4358E9`).
+The stored value is then read from the value table at that index
+(`0x4358EB`–`0x4358F6`). So `LandscapeDrawDistance=8` is out of range and gives
+radius 3, and `EnvironmentTextureDetail=4` is VeryHigh. Use the names.
+
+**The radius table** is `{3,5,8,11,15,25}` at `0x7CA988` (11.6096 `0x7CB740`),
+referenced only by the registration in `Render::Startup` (`0x54EC9E`). The five
+presets use its first five entries; no preset sets Extreme (25). With
+`mid_width = 2·radius + 1` the resident grid is 49 / 121 / 289 / 529 / 961 /
+2,601 blocks. `LScape::SetMidRadius` (`0x504C00`) itself accepts any radius
+≥ 1 (`cmp eax,1` / `jl`), but the INI can only select table entries, so **a
+radius below 3 needs a table entry changed** (file offset `0x3CA988` in 11.4186,
+`0x3CB740` in 11.6096). That is untested, and what the landscape code does at
+radius 1 or 2 has not been read.
+
+**Dead preferences.** `SceneryDrawDistance` (`0x81EFA0`) is written by the
+presets and read only by `DetermineOverallGraphicsQuality`; no rendering code
+consumes it. `LandscapeDetailTextures` (`0x81EF94`) is written by the presets
+and never read (§5 has the consequence). Two `RenderPrefs` fields,
+`MaxHardwareClass` (`0x81EFB0`) and `ModelDetail` (`0x81EFBC`), have no
+relocated reference at all: the key string `Render.MaxHardwareClass` is only
+constructed and destroyed by static initialisers, never registered, and no
+`ModelDetail` key string exists in the image. And none of the dotted keys in
+the image names a cache size, a residency limit or a freelist setting — a byte
+search finds 64 key-shaped strings (`Camera`, `Console`, `Display`, `GameTime`,
+`Input`, `International`, `Misc`, `Net`, `Q9RenderDevice`, `Render`,
+`RenderD3D`, `RenderDeviceD3D`, `SceneTool`, `SmartBox`, `Sound`, `UI`,
+`UIElementManager`), counted as text, not as registrations.
+
+**Sticky texture-scale global.** `CreateD3DTexture` reads its shift from one
+global, `ImgTex::fCurrentTextureScale` (`0x845774`), and only four functions
+write it: `CSurface::SetTextureAndPalette` and `RestorePalShiftSurface` (the
+indexed or clipmap scale), `CSurface::RestoreLostSurface` (the RGBA scale, or 0
+ahead of a landscape merge) and `ImgTex::CreateLScapeTexture` (0).
+`CSurface::InitEnd` (`0x536400`) loads its `ImgTex` at `0x53642E`–`0x53643B`
+without setting it. So a non-palettised texture first loaded while the global
+still holds the 0 left by a landscape texture build is created at full size,
+ignoring the preference, until the next flush takes it through
+`RestoreLostSurface`. Read statically, not observed; how often that ordering
+occurs is not known.
 
 ---
 

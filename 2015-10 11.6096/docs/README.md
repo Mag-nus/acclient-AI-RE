@@ -25,12 +25,23 @@ operands that necessarily differ between builds.
 changed.** Below 32 bytes, 117 pairs of per-`.obj` data-rate initializers also
 changed; they are inert in the client (that document's §7).
 
+**Two more functions changed behaviour without any change to their code bytes**
+(added 2026-11-28, third pass). `CPhysicsObj::track_object_collision`
+(`0x00513F10` → `0x00514A10`) and `CPhysicsObj::report_collision_end`
+(`0x00514620` → `0x00515120`) are byte-identical apart from one relocated
+operand: they read `PhysicsTimer::curr_time` in 11.4186 and `Timer::cur_time` in
+11.6096. A relocation-masked comparison zeroes that operand and cannot see the
+change, so these two are a separate category and are not among the 46, which
+counts functions whose *code* changed. The gameplay effect was not analysed
+(that document's §0 and §7).
+
 Cryptography (27 functions), the DAT container and cache layer (292), rendering
 (265), the UI framework (710), object maintenance (116) and audio (47) have
 **zero** changed functions between the builds. The per-area totals are
 approximate; they do not reproduce under a single counting rule (doc 13 §3).
 The zero-changed result does reproduce. Physics has three, all in
-`CMotionInterp` and all about when a jump is permitted; the network layer has
+`CMotionInterp` and all about when a jump is permitted, plus the two
+`CPhysicsObj` data-reference changes above; the network layer has
 two, one of them the message dispatcher gaining two opcodes. Where a 2013
 document describes an algorithm, a structure layout, a protocol or a file format,
 it is describing code that is byte-identical in this binary.
@@ -94,6 +105,10 @@ and several landed on the wrong function. Confirmed mis-ports found so far:
   new opcode-`0x317` dispatcher (added 2026-11-28)
 - `PlayerModule::DisplayAge` at `0x005D47D0` — actually `DisplayDateOfBirth`
   (`options2_ >> 1 & 1`) (added 2026-11-28)
+- `AllegianceHierarchy::GetPatron` at `0x005B7F80` — actually the new validity
+  helper that `AllegianceHierarchy::Add` calls, the one holding the
+  `m_total <= 40000` check. The real `GetPatron` body is at `0x005B7EC0`, which
+  neither decompilation lists as a function (added 2026-11-28, third pass)
 
 When a name in that file implies behaviour that surprises you, check the address
 against `../acclient.c` or the binary before believing it.

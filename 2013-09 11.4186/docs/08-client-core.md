@@ -37,9 +37,13 @@ Then virtual `ArgumentParser::ParseArgs`, `Init("Asheron's Call", lang=1, region
 `Run`, and `ClientMain::ClientCleanUp` (acclient.c:60873). The argument parsing
 is `call [edx+0x10]` at `0x0040152A` on the `ArgumentParser` sub-object at
 `Client+4` (vtable `0x00794CF8`), and slot `+0x10` is `ParseArgs`
-(`0x00409850`). `ParseCommandLine` sits at `+0x14` and has no caller. (Corrected
+(`0x00409850`). `ParseCommandLine` has two overloads, at `+0x14` (`0x00409750`)
+and `+0x18` (`0x00409650`), and neither has a direct caller. (Corrected
 2026-11-28: this previously said `ParseCommandLine`; doc 14 §4 already had it
-right.)
+right. Corrected 2026-11-28, third pass: this named a single `ParseCommandLine`
+at `+0x14`. There are two. Neither has a `call` or `jmp rel32` site, and each is
+referenced only from three vtables; virtual calls through those slots were not
+searched for.)
 
 ### Command-line switches
 
@@ -109,6 +113,50 @@ retroactively install the crash handler.**
   `Device::Init(…, 800, 600, …)` (acclient.c:120403, `CreateWindowExA` at
   120562), `SoundManager::Init` (77544), `SmartBox::Init`, `UIElementManager`,
   and `ConstructClassObjectEx<UIFlow, …>`
+
+### Running several clients at once
+
+(Added 2026-11-28, third pass. Static analysis only; nothing here was run.)
+
+**The semaphore is the only instance limiter.** `CreateSemaphoreA` has one call
+site, in `Client::IsAlreadyRunning`. `FindWindow`, `OpenMutex`, `OpenEvent`,
+`OpenSemaphore`, `OpenFileMapping`, `EnumWindows` and the Toolhelp functions are
+not imported by either build, and none of those names occurs anywhere in either
+image, as ASCII or as UTF-16, so they are not fetched by name through
+`GetProcAddress` either.
+
+**Named kernel objects.** `CreateSemaphoreA`, `CreateMutexA`, `CreateEventA` and
+`CreateFileMappingA` are referenced from ten sites between them. Three pass a
+name on a live path:
+
+- the semaphore `"Empyrean Client"` above;
+- the log-index mutexes `"<exe>_N"` (§9), which exist to tell clients apart;
+- an auto-reset event named `"Wait For Buffer Return"` (string at 0x7CB308).
+  `midiSetup` creates it with `CreateEventA(NULL, FALSE, FALSE, name)` at
+  0x5537F7 (11.6096 0x554417) whenever `midiOutGetNumDevs()` is non-zero, and
+  `SoundManager::Init` calls `midiSetup` unconditionally (0x550652). Every
+  client therefore opens the same event. It is waited on in `midiStop`
+  (`WaitForSingleObject(h, 2000)` at 0x5532C7) and set in `MidiProc`
+  (`SetEvent` at 0x553656 and 0x553694), so one client's signal can end
+  another client's wait. That matters only while the MIDI player is running;
+  `00-architecture.md` §10 records the player as having no game-side caller,
+  which was not re-checked here.
+
+The other sites pass a NULL name (`PortalEvent::PortalEvent`,
+`CAMEvent::CAMEvent`, `MMapUtil::MMap`) or belong to the crash path that §9
+shows is never installed (`DwExceptionFilter`, three sites, and
+`CreateAndRunDebugWorkerThread`).
+
+**Each client holds off system sleep.** `Device::Init` ends with
+`SetThreadExecutionState(0x80000001)`, which is
+`ES_CONTINUOUS | ES_SYSTEM_REQUIRED` (0x43BD43; 11.6096 0x43BF83), and
+`Device::Cleanup` clears it with `0x80000000` (0x43A2B6). `ES_DISPLAY_REQUIRED`
+is not set, so the display may still turn off.
+
+The other things that matter with many clients are covered where they belong:
+the background frame rate in §2, the shared preferences file in §7, the
+per-client log in §9, and DAT sharing under `-rodat` in
+`14-command-line-arguments.md` §1 (2015 docs folder).
 
 ---
 
@@ -234,6 +282,15 @@ manager at `gmClient+0x118`, `call [eax+0x20]` at `0x004017BB`), which drains
 and before that frame's network receive. (Added 2026-11-28; doc 00's diagram was
 corrected the same way.)
 
+`UIQueueManager::UseTime` does one more thing. Once the queue is empty it walks
+its array of registered `ClientSystem`s (pointer at `+0x1C`, count at `+0x24`)
+and calls vtable slot `+0x1C` on each (`0x0055D3C0`–`0x0055D3D1`). That slot is
+`ClientSystem::UseTime`; `CPlayerSystem::UseTime` (`0x00563110`), for one, sits
+in it. So the client systems are ticked from here, once per frame, before
+`Client::UseTime` runs. The whole function, this loop included, is skipped
+while the manager's queue pointer at `+0x18` is null. (Added 2026-11-28, third
+pass.)
+
 ### Why this transfers to 11.4186
 
 The recovered bodies are from **11.6096**. Four independent lines of evidence,
@@ -332,8 +389,10 @@ caller would need the binary's `.rdata`.
 > 0x79E20C, so that vtable has more than the six `Interface` slots. The only call
 > to that slot through `UIFlow::m_instance` is in
 > `UIPersistantData::RecvNotice_CharacterSet` (`call [edx+0x28]` at 0x47991C);
-> none of the other 18 references to `m_instance` calls it. It is not a
+> none of the other 15 references to `m_instance` calls it. It is not a
 > per-frame function, and UI-mode changes are applied elsewhere (§4).
+> (Corrected 2026-11-28, third pass: this said 18 other references.
+> `m_instance`, at 0x83D72C, has 16 relocated references in all.)
 
 One refinement on the `__usercall` argument: it holds for `SceneTool::EndFrame`,
 whose 2013 prototype is a garbage nine-argument form versus the clean 2015
@@ -351,6 +410,45 @@ unconditional yield, and applies a ~99 ms budget via `timeGetTime()` when
 `Device::m_bIsActiveApp` is false — roughly 10 fps when inactive. There is no
 frame cap when active.
 
+In the binary the function is 56 bytes (`0x00438FB0`; 11.6096 `0x004392B0`)
+and makes one `Sleep` call per frame. When `m_bIsActiveApp` (`0x00837197`) is
+set the argument is 0. When it is clear the argument is `99 − elapsed`, where
+`elapsed` is `timeGetTime()` minus the value stored at `0x00837314` at the end
+of the previous call, or 0 once 99 ms have already passed. An inactive client's
+frame is therefore padded to 99 ms, and the 99 is an immediate in the code, not
+a preference. (Added 2026-11-28, third pass. It also tightens the sentence
+above, which reads as a `Sleep(0)` followed by a separate wait: there is one
+call, and its argument is what varies.)
+
+**The loop itself never pauses.** `Client::UseTime` tests nothing about the
+window: network receive, the world tick, `SmartBox::Draw` and `EndFrame` are
+called on every pass, focused or not, minimised or not. `Device::m_bIsMinimized`
+(`0x00817B00`) has three references in the image and all three are inside
+`Device::WndProc`; `Device::DoEventLoop` (`0x00439B50`) pumps with
+`PeekMessageA` and does not block. With fifteen clients, fourteen are still
+running the whole frame about ten times a second. Whether `Draw` or `EndFrame`
+do less work for a minimised window was not examined. (Added 2026-11-28, third
+pass.)
+
+**Untested lever: a lower background rate.** The 12 bytes at `0x00438FCB`
+(11.6096 `0x004392CB`), the same in both builds, are the compare and the
+constant:
+
+| | Bytes | Meaning |
+|---|---|---|
+| original | `83 F8 63 73 07 BE 63 00 00 00 2B F0` | `cmp eax,99; jae +7; mov esi,99; sub esi,eax` |
+| patch | `BE nn nn nn nn 2B F0 73 02 33 F6 90` | `mov esi,N; sub esi,eax; jae +2; xor esi,esi; nop` |
+
+`N` is the frame period in milliseconds, little-endian; 250 gives
+`BE FA 00 00 00 2B F0 73 02 33 F6 90`, about 4 fps. The logic is unchanged:
+sleep `N − elapsed`, or 0 once `elapsed` has passed `N`. Both paths fall into
+the `push esi` at `0x00438FD7`, which is also where the active-window branch at
+`0x00438FC1` lands. No relocation entry lies in the range in either build. This
+is a design and has not been executed. Network handling runs in the same loop,
+so a lower rate delays receive, acknowledgement and reassembly by the same
+amount, and what a server tolerates cannot be read from the binary. (Added
+2026-11-28, third pass.)
+
 The world tick is `SmartBox::UseTime` (acclient.c:146256), invoked from gameplay
 mode: cell prefetch and `CellManager::ChangePosition` → `CObjectMaint::UseTime`
 → `CPhysics::UseTime` → `GameTime::UseTime` and `LScape::UseTime` →
@@ -358,13 +456,19 @@ mode: cell prefetch and `CellManager::ChangePosition` → `CObjectMaint::UseTime
 `CommandInterpreter` tick → `Render::CalcDegLevel`.
 
 **A note on `MIN_QUANTUM`.** The physics and core reports cited different lines
-for the same constant; both are correct and both are inert. There are **100
+for the same constant; both are correct and both are inert. There are **191
 identical `MIN_QUANTUM* = 1.0/30.0` static initializers**, one per translation
-unit. acclient.c:731343 initializes copy #0 and acclient.c:784229 initializes
+unit: the 191 thunks sit in 191 different `.obj` modules, never two in one.
+acclient.c:731343 initializes copy #0 and acclient.c:784229 initializes
 `MIN_QUANTUM_97`. The **live** constant for physics is `MIN_QUANTUM_93`,
 initialized at acclient.c:783717 and tested in `CPhysics::UseTime` at
 acclient.c:311352. `MIN_QUANTUM_97` is used by the animation paths
-(acclient.c:321170, 321678, 323138).
+(acclient.c:321170, 321678, 323138). (Corrected 2026-11-28, third pass: this
+said 100, which is the number of *named* copies in the decompilation. The binary
+holds 191 initializer thunks of the form `fld 1.0; fdiv 30.0; fstp [global];
+ret` (`DD 05 … DC 35 … DD 1D … C3`), each with its own destination, and another
+191 for `MAX_QUANTUM` = 1/5. "One per translation unit" was then checked against
+the PDB's module records and holds. See `01-physics.md`.)
 
 ---
 
@@ -503,9 +607,15 @@ methods) and 0x559E50 (seven), both returning `0x80004005`; the split is just
 0x559F70) is inert as well: `mov eax,0x80004001; ret 8`, i.e. `E_NOTIMPL`.
 (Added 2026-11-28.) So is `IssueChatBarCommand` (slot 4, 0x559B90). It is not
 folded, but its whole body is `push ebp; mov ebp,esp; mov eax,0x80004005; pop ebp;
-ret 0xC`, an unconditional `E_FAIL`. **That makes 18 inert slots of the 52** (16
-folded `E_FAIL` + `IssueChatBarCommand` + `GetIsOutdoors`). A plugin cannot
-issue chat-bar commands through this interface. (Added 2026-11-28.)
+ret 0xC`, an unconditional `E_FAIL`. A plugin cannot issue chat-bar commands
+through this interface. (Added 2026-11-28.) And so is `GetCurLoc` (slot 28,
+0x559FD0): it reads the UI-ready gate, but both outcomes reach
+`mov eax,0x80004005; ret 0x18` at 0x559FE9. **That makes 19 slots of the 52
+that fail unconditionally** (16 folded `E_FAIL` + `IssueChatBarCommand` +
+`GetIsOutdoors` + `GetCurLoc`). (Corrected 2026-11-28, third pass: this said 18
+inert slots. `GetCurLoc` had been missed, because the count was built by
+spotting stubs one at a time instead of walking the table. The walk is in the
+table below.)
 
 `TradeWindow_Clear` (0x55A0C0, acclient.c:393313) is **real** — it calls
 `CM_Trade::Event_ResetTrade()`.
@@ -516,12 +626,95 @@ and `GetSelectedStackCount` (0x6B3DC0) is a 5-byte `return 0` folded with 16
 unrelated functions. Callers cannot detect these —
 `IAsheronsCallImpl::CastSpell` (0x559DC0, acclient.c:393120–393124) depends on
 `GetCombatMode` writing a value and therefore always takes its failure path.
+`ChangeCombatMode` (slot 14, 0x559D20) is a fourth of the same kind. It rejects
+an argument outside {1, 2, 4, 8} with `0x8000FFFF`, reads the UI-ready gate,
+and returns `S_OK` without calling anything that changes the mode. (Added
+2026-11-28, third pass.)
+
+**All 52 slots, classified.** (Added 2026-11-28, third pass.) Every entry of the
+vtable at 0x7CC0F8 was read and every distinct body disassembled:
+
+| Slots | Body | Methods | What it does |
+|---|---|---|---|
+| 0–3 | own | `QueryInterface`, `AddRef`, `Release`, `WriteToChat` | functional |
+| 4 | 0x559B90 | `IssueChatBarCommand` | fails, `E_FAIL` |
+| 5–13 | own | `SelectItem`, `SetSelectedObjectID`, `SetPreviousSelectedItemID`, `GetSelectedItemID`, `GetPreviousSelectedItemID`, `ExamineObject`, `UseObject`, `UseObjectOn`, `UseEquippedItem` | functional |
+| 14 | 0x559D20 | `ChangeCombatMode` | `S_OK`, no effect |
+| 15 | 0x55A050 | `GetCombatMode` | `S_OK`, out-parameter not written |
+| 16–17 | own | `MoveItemExternal`, `MoveItemInternal` | functional |
+| 18 | 0x559DC0 | `CastSpell` | always fails: needs slot 15 to write 8 |
+| 19 | 0x559E40 | folded stub, `ret 8` | fails, `E_FAIL` |
+| 20–21 | 0x559E50 | folded stub, `ret 4` | fails, `E_FAIL` |
+| 22–25 | own | `IsStandingStill`, `StopCompletely`, `TurnToHeading`, `SetAutoRun` | functional |
+| 26 | 0x559F70 | `GetIsOutdoors` | fails, `E_NOTIMPL` |
+| 27 | own | `GetCurCoords` | functional |
+| 28 | 0x559FD0 | `GetCurLoc` | fails, `E_FAIL` |
+| 29 | own | `GetPlayerID` | functional |
+| 30 | 0x55A050 | `GetVendorID` | `S_OK`, out-parameter not written |
+| 31 | own | `GetGroundContainerID` | functional |
+| 32 | 0x6B3DC0 | `GetSelectedStackCount` | `S_OK`, out-parameter not written |
+| 33–36 | 0x559E40 | folded stub, `ret 8` | fails, `E_FAIL` |
+| 37 | 0x55A0C0 | `TradeWindow_Clear` | functional |
+| 38–39 | 0x559E50 | folded stub, `ret 4` | fails, `E_FAIL` |
+| 40–42 | 0x559E40 | folded stub, `ret 8` | fails, `E_FAIL` |
+| 43–45 | 0x559E50 | folded stub, `ret 4` | fails, `E_FAIL` |
+| 46–47 | own | `EndCharacterSession`, `BeginCharacterSession` | functional |
+| 48 | 0x559E40 | folded stub, `ret 8` | fails, `E_FAIL` |
+| 49–51 | own | `GetScreenDimensions`, `ItemIsKnown`, `GetItemName` | functional |
+
+That is **19 that fail unconditionally, 1 that always fails through a
+dependency, 4 that return `S_OK` and do nothing, and 28 functional: 24 of the 52
+cannot do what they are named for.** Three limits on the table. The nine
+`ret 8` names share one body and the seven `ret 4` names another, so which name
+is which slot cannot be read from the vtable. Slots 15 and 30 share a body too;
+15 is taken to be `GetCombatMode` because `CastSpell` calls slot `+0x3C` and
+compares the result with 8, which is inference. And "functional" means the body
+makes the call its name promises or writes its out-parameter; the callees were
+not followed to their effects.
 
 A second DLL hook sits outside `APIManager`. `Client::Connect` does
 `LoadLibraryA("acpl.dll")`, falling back to `"pl.dll"`, by bare name and so
 from the default search path. It resolves `LogWireDataReceived` and
 `LogWireDataSent` and passes them to `ClientNet::Init` (0x412EB0–0x412F19;
 2015 0x413210). (Added 2026-11-28.)
+
+Those two callbacks see every datagram in raw form. `ClientNet::Init` copies
+them into the `SharedNet` object at `+0x886C` and `+0x8870` (0x54504C).
+`SharedNet::ReadNextPacket` calls the first at 0x542602, after `recvfrom`
+returns a positive length and before `ChecksumHeader`. `SharedNet::SendBuff`
+calls the second at 0x541B8D, after `sendto` succeeds. Each is handed a
+0x28-byte descriptor that carries the buffer pointer and the byte count. Those
+are the only `recvfrom` and `sendto` call sites in the image, so a DLL named
+`acpl.dll` or `pl.dll` on the search path receives all traffic in both
+directions without touching `APIManager`. (Added 2026-11-28, third pass.)
+
+**Calls from the client into the plugin.** (Added 2026-11-28, third pass.) The
+client reaches the loaded `IACPlugin` through `APIManager::GetACPlugin`
+(0x559B00), which has 19 call sites. Each is followed by one call through the
+plugin's own vtable:
+
+| `IACPlugin` slot | Called from |
+|---|---|
+| `+0x0C` | `CPlayerSystem::SendQueryPluginData`; `ClientAdminSystem::Handle_Admin__Recv_QueryPluginList` (§9) |
+| `+0x10` | `ClientAdminSystem::Handle_Admin__Recv_QueryPlugin` (§9) |
+| `+0x18` | `CPlayerSystem::SendLoginCompleteNotification` |
+| `+0x1C` | `ClientSystem::AddTextToScroll` |
+| `+0x20` | `ClientCommunicationSystem::OnChatCommand` |
+| `+0x24` | `ACCObjectMaint::DeleteObject` |
+| `+0x28` | `ACCWeenieObject::SetSelectedObject`; `ACCWeenieObject::Remove` |
+| `+0x2C` | `ClientCombatSystem::SetCombatMode` |
+| `+0x38` | `ClientTradeSystem::Handle_Trade__Recv_RegisterTrade` |
+| `+0x3C` | `ClientTradeSystem::Handle_Trade__Recv_AddToTrade` |
+| `+0x40` | `ClientTradeSystem::Handle_Trade__Recv_CloseTrade` (0x56DEB1) |
+| `+0x44` | `ClientTradeSystem::Handle_Trade__Recv_AcceptTrade` (two sites) |
+| `+0x48` | `ClientTradeSystem::Handle_Trade__Recv_DeclineTrade` (two sites) |
+| `+0x4C` | `ClientTradeSystem::Handle_Trade__Recv_ResetTrade` |
+| `+0x50` | `ClientCommunicationSystem::HandleFailureEvent`, case `0x529` "Trade Complete!" (0x575091) |
+
+So the plugin is told, among other things, when a trade closes (`+0x40`) and
+when one completes (`+0x50`). Both of those sites call
+`APIManager::APIIsReady()` first; the guards at the other sites were not read.
+The slot names belong to the plugin and are not in this binary.
 
 ---
 
@@ -533,6 +726,44 @@ next to the executable (`PSUtils::get_process_name` → `get_directory` →
 profile API — `WritePrivateProfileStringA` in `UserPreferences::Save`
 (acclient.c:117423), section `"Default"`. `-prefs` overrides the path via
 `Client::m_preferencesFile` (acclient.c:78114).
+
+> **Correction (2026-11-28, third pass).** "Next to the executable" is only the
+> last fallback. The path is settled in three steps:
+>
+> 1. `gmClient::gmClient` presets `m_preferencesFile` (`Client+0x64`). It asks
+>    `PSUtils::get_cwd` (0x402721) and uses `<cwd>\UserPreferences.ini` if
+>    `_access(path, 0)` succeeds, that is, if the file exists. Otherwise it uses
+>    `<My Documents>\Asheron's Call\UserPreferences.ini`
+>    (`SHGetSpecialFolderPathA` with CSIDL 5 at 0x4027B6) and creates that
+>    directory.
+> 2. `-prefs <file>` overwrites the same field (type `0x32`, destination
+>    `ArgumentParser+0x60`, registered at 0x4123AD).
+> 3. `Client::InitPreferences` hands the field to `UserPreferences::Initialize`
+>    (0x438CE0), which calls `FindDefaultFile` only when the name is empty
+>    (0x438DEE). Only then does `FindDefaultFile` fall through to a project
+>    path behind two flags and, last, the executable's directory.
+>
+> So with no `-prefs`, the file is the one in the *current directory* if one
+> exists there, and otherwise the one under My Documents.
+
+**With several clients.** (Added 2026-11-28, third pass.)
+`UserPreferences::Load` has two callers: `Client::InitPreferences` at startup
+and the `LoadPreferences` console command. `UserPreferences::Save` (0x437F30)
+has three: `Client::CleanupPreferences` at exit, the `SavePreferences` console
+command and `gmKeyboardUI::SaveKeymap`. Nothing re-reads the file while the
+client runs. Clients that share one file therefore each write back the settings
+they hold in memory, and the last one to save wins. That is inference from the
+call structure: whether `Save` writes every key or only changed ones was not
+traced.
+
+`-prefs <file>` gives a client its own INI. The stored path (0x837188) is also
+the base for the keymap (`gmClient::InitKeymap`,
+`gmKeyboardUI::GetKeymapDirectory`), the journal
+(`gmJournalUI::CreateJournalPath`), saved UI layouts
+(`gmGamePlayUI::CreateScreenLayoutPath`) and screenshots
+(`Device::SaveScreenshot`), each through `PSUtils::get_directory`. Those follow
+the *directory* of the preferences file, not its name, so they are separate per
+client only when each client's `-prefs` file sits in its own directory.
 
 Preferences **are** saved on exit: `Client::CleanupPreferences` calls
 `UserPreferences::Save()` then `Cleanup()` (acclient.c:77286–77287).
@@ -665,6 +896,11 @@ Log-file naming is multi-instance aware. `TextFileOutputHandler`'s constructor
 whose named mutex `"<exe>_N"` (`"%s_%d"`, `CreateMutexA`) does not already
 exist, and appends `_N` to the log name unless N is 1. Concurrent clients
 therefore write `acclient.log`, `acclient_2.log`, and so on. (Added 2026-11-28.)
+The constructor then deletes any existing file of that name (`DeleteFileA` at
+0x40EFA1) before anything is logged, and it runs on every start:
+`Logger::Initialize` → `LogController::Initialize` →
+`GetTextFileOutputHandler` (0x40F6DB). So each start discards the previous log
+that had the same index. (Added 2026-11-28, third pass.)
 
 ### Anti-cheat: no *local* integrity code — but there is a server-driven audit
 
@@ -726,7 +962,10 @@ base+12 and, when it equals −1, computes `compute_str_hash` and caches it ther
 `PSRefBufferStatistics<char>` type gives the order `{m_size, m_hash, m_len}`,
 matching — while its *other* type, `AC1Legacy::PSRefBuffer<char>`
 (acclient.h:25338), lists `m_len, m_size, m_hash` and is **wrong**. Growth is powers of two
-via `bsr` up to `0x10000`, then 64 KB granularity; minimum block `0x24` bytes.
+via `bsr` up to `0x10000`, then 64 KB granularity; minimum block `0x24` bytes
+for a narrow string and `0x34` for a wide one (`push 0x24` at 0x4012D3,
+`push 0x34` at 0x402143). (Corrected 2026-11-28, third pass: only the narrow
+figure was given.)
 For lengths from 16 to `0x10000` the capacity is the next power of two above
 2 × length (`add eax,eax; bsr; shl` at 0x4012DE–0x4012F6), so a string's buffer
 is 2–4× its length. (Added 2026-11-28.)
@@ -852,12 +1091,17 @@ every "is this really function X" and "how big is it" question instantly.
 
 **Correction to an earlier draft: the PDB *does* carry line information** —
 roughly 1.83 MB of C11 line records across the module streams, plus **730
-distinct `.cpp` source paths** under `d:\ac1_sep13\src\…`, `d:\ac1_sep13\portal\…`,
-`d:\ac1_sep13\ac\…` and `d:\core\core_dev\src\…` (Corrected
+distinct `.cpp` source paths**, 727 of them under `d:\ac1_sep13\src\…`,
+`d:\ac1_sep13\portal\…`, `d:\ac1_sep13\ac\…` and `d:\core\core_dev\src\…` (Corrected
 2026-11-28: the `\portal` and `\ac` roots, 214 and 134 of the paths, were
 missing, and `d:\ac2_sdk\…` was listed in error. No `.cpp` path lies under it;
 it contributes only SDK headers (60 `.h`, 14 `.inl`), 7 `.c` paths and the
-prebuilt `.lib` paths). VA→`file:line` resolution is therefore available, which is a
+prebuilt `.lib` paths). (Corrected 2026-11-28, third pass: all 730 were placed
+under the four roots. The four hold 727: 337, 214, 134 and 42. The other three
+are `e:\source\dnd_dev\src\engine\client\render\core\blit\softwareblit.cpp`
+and the CRT's `newop.cpp` and `newaop.cpp` under
+`f:\vs70builds\9466\vc\crtbld\crt\src\`.) VA→`file:line` resolution is
+therefore available, which is a
 materially more capable artifact than earlier drafts assumed.
 
 Also note the 16,232 figure is the `S_GPROC32` (global) count; there are a
@@ -923,10 +1167,18 @@ which one cannot be determined without the binary.
 > settles `-usemem`: `Client+0x6C` has no reader, so it is inert
 > (`14-command-line-arguments.md` §5, in the 2015 docs folder).
 
-**Duplicate static constants across translation units.** `MIN_QUANTUM` has 100
-copies; only the `_93` and `_97` variants are live. Before citing a constant's
+**Duplicate static constants across translation units.** `MIN_QUANTUM` has 191
+copies in the binary, 100 of them named in the decompilation (corrected
+2026-11-28, third pass, from "100 copies"); only the `_93` and `_97` variants
+are live. Before citing a constant's
 address, check whether the value at that address is actually the one being read.
 
-**Two functions are undecompilable, and they are the frame pumps.** Do not treat
-any published main-loop ordering — including the one in these documents — as
-observed fact.
+**Two functions are undecompilable in this build's decompilations, and they are
+the frame pumps.** Their bodies were recovered from the 11.6096 decompilation
+(§2), and the call sequences in this build's binary match them call for call:
+`Client::UseTime` at 0x411C43–0x411CB5 and `Client::KeepUIAlive` at
+0x4112D3–0x411336. The ordering in §2 is therefore observed for 11.4186. Any
+other published main-loop ordering should be held to the same test, against
+those bytes. (Corrected 2026-11-28, third pass: this paragraph still said that
+no ordering, this document's included, should be treated as observed fact. It
+predated the recovery in §2.)

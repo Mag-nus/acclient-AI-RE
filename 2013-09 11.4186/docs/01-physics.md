@@ -128,6 +128,22 @@ with no `movement_manager` (317731–317735). But `UpdateParticles` and
 96 units still update particles and scripts every tick. (Corrected 2026-11-28:
 earlier text said the entire body was gated.)
 
+**Motion queues grow on far-off objects** (added 2026-11-28, third pass). Because
+the queues that hold motion commands drain only while an object is active, and
+the active bit is cleared every tick once `player_distance > 96.0` (`fcomp`
+against the `96.0` at `0x7C6AFC`, then `and [esi+0xAC],0xFFFFFF7F` at `0x515DB2`
+in `update_object`), a distant object that keeps receiving motion messages
+accumulates queue nodes. Each message does `new 0x10` in both
+`CMotionInterp::add_to_queue` (`0x527B80`) and `MotionTableManager::add_to_queue`
+(`0x51BFE0`); the memory returns only when the object is deleted or re-enters the
+96 m radius. The rate is unmeasured (order-of-magnitude estimate 0.35–0.7 MB/hr
+per sustained message per second, inference). An **untested** fix flushes for
+inactive objects instead of cell-less ones: at `0x528455` (2015 `0x529065`) in
+`CMotionInterp::DoInterpretedMotion`, replace `8B 81 90 00 00 00 85 C0 75 05`
+with `F6 81 AC 00 00 00 80 90 75 05` (`test byte [ecx+0xAC],0x80` in place of
+`mov eax,[ecx+0x90]; test eax,eax`). The bytes are verified; the effect is not,
+and it would also flush motions on wielded (parented) objects.
+
 ### Time quantization
 
 At acclient.c:323123–323144: dt must exceed 0.00019999999 or it is a resync; dt
@@ -139,13 +155,17 @@ full-quantum loop.
 The live initializers are at acclient.c:784229 (`MIN_QUANTUM_97 = 1.0/30.0`) and
 784235 (`MAX_QUANTUM_97 = 1.0/5.0`).
 
-A correction on the duplicates: there are 100 copies of each constant
-(`MIN_QUANTUM` plus `MIN_QUANTUM_0`…`_98`), and **all of them are set to 1/30 and
+A correction on the duplicates: there are **191** static-initialised copies of
+each constant, 100 of them named (`MIN_QUANTUM` plus `MIN_QUANTUM_0`…`_98`), and **all of them are set to 1/30 and
 1/5 by static-init thunks** — `MIN_QUANTUM` itself at acclient.c:731343. The
 `= 0.0` at acclient.c:46730–46731 is IDA's BSS placeholder, not a runtime value.
 An earlier draft called them "0.0 decoys"; the correct statement is simply that
 only the `_93` and `_97` copies are ever read. The complete set of read sites is
-311352 (`_93`), 321170 and 321678 (`_97`), and 323127–323138 (`_97`).
+311352 (`_93`), 321170 and 321678 (`_97`), and 323127–323138 (`_97`). (Corrected
+2026-11-28, third pass: the static-initialised count is **191**, not 100 — 100
+is only the named count. Measured by counting the `fld 1/N; fdiv; fstp; ret`
+thunks in `.text`. The three read globals are `MIN_QUANTUM_93`,
+`MIN_QUANTUM_97` and `MAX_QUANTUM_97`.)
 
 ### The update chain
 
@@ -629,7 +649,13 @@ on `state & 8` at 320207) and `report_object_collision` (320228), carrying
 **The `collision_table` dedup is not in either reporter.** It lives in
 `CPhysicsObj::track_object_collision` (321217), which lazily allocates the table
 (321234–321241) and calls `report_object_collision` only when
-`LongNIValHash::clobber` reports the id was absent (321249–321252).
+`LongNIValHash::clobber` reports the id was absent (321249–321252). In 11.6096
+both `track_object_collision` (`0x514A10`) and `report_collision_end`
+(`0x515120`) are byte-identical to their 2013 forms (`0x513F10` / `0x514620`)
+except that they read `Timer::cur_time` (`0x8379A8`) where 2013 read
+`PhysicsTimer::curr_time` (`0x8EDE60`); the change was invisible to byte diffs
+that masked relocated operands. Gameplay effect not analysed. (Added 2026-11-28,
+third pass.)
 
 ---
 
@@ -647,9 +673,10 @@ does not settle it, only the header enum does.
 units bug in Turbine's source, reproduced identically across two binaries and two
 decompiler versions. See §3.
 
-**IDA's `= 0.0` on a global may be a BSS placeholder.** The 100 `MIN_QUANTUM`
-copies all get real values from static-init thunks; only the referenced ones
-matter.
+**IDA's `= 0.0` on a global may be a BSS placeholder.** The 191 static-initialised `MIN_QUANTUM`
+copies (100 of them named) all get real values from static-init thunks; only the
+referenced ones matter. (Corrected 2026-11-28, third pass: 191 static-initialised
+copies, not 100; 100 is the named count.)
 
 **Two IDA misnamings in the animation code.** `MD_Data_Fade::GetDuration`
 (694302) actually returns `framerate`, and `PhysicsDesc::get_animframe_id`

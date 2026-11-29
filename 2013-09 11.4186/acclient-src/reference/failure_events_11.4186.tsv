@@ -1,7 +1,7 @@
 error_hex	error_dec	WeenieError	WeenieErrorWithString	handler_va	message
 0x17	23	BadMovementEvent		0x00571ABD	You failed to go to non-combat mode.
 0x1D	29	YoureTooBusy		0x00571A62	You're too busy!
-0x1E	30		IsTooBusyToAcceptGifts	0x00572AF9	 is too busy to accept gifts right now.\n
+0x1E	30		IsTooBusyToAcceptGifts	0x00572AF9	%s is too busy to accept gifts right now.\n
 0x20	32	IllegalInventoryTransaction		0x00571AEF	You must control both objects!
 0x23	35	MotionFailure		0x00571B18	Unable to move to object!
 0x24	36	YouCantJumpWhileInTheAir		0x00571D94	You can't jump while in the air
@@ -9,7 +9,7 @@ error_hex	error_dec	WeenieError	WeenieErrorWithString	handler_va	message
 0x28	40	Frozen		0x00571BB5	The item is under someone else's control!
 0x29	41	Stuck		0x00571BDE	You cannot pick that up!
 0x2A	42	YouAreTooEncumbered		0x00571C10	You are too encumbered to carry that!
-0x2B	43		CannotCarryAnymore	0x00571C94	 cannot carry anymore.\n
+0x2B	43		CannotCarryAnymore	0x00571C94	%s cannot carry anymore.\n
 0x36	54	ActionCancelled		0x00571B83	Action cancelled!
 0x37	55	ObjectGone		0x00571B18	Unable to move to object!
 0x38	56	NoObject		0x00571B18	Unable to move to object!
@@ -29,7 +29,7 @@ error_hex	error_dec	WeenieError	WeenieErrorWithString	handler_va	message
 0x53	83		YouFailToAffect_NotSamePKType	0x00571E42	You fail to affect %s because you are not the same sort of player killer as %s!\n
 0x54	84		YouFailToAffect_AcrossHouseBoundary	0x00571E78	You fail to affect %s because you are acting across a house boundary!\n
 0x3EE	1006	TheContainerIsClosed		0x00571E8C	The container is closed!
-0x3EF	1007		IsNotAcceptingGiftsRightNow	0x00571F88	 is not accepting gifts right now.\n
+0x3EF	1007		IsNotAcceptingGiftsRightNow	0x00571F88	%s is not accepting gifts right now.\n
 0x3F1	1009	ChangeCombatModeFailure		0x00571ED2	You failed to go to non-combat mode.
 0x3F7	1015	YouAreTooFatiguedToAttack		0x00571F04	You are too fatigued to attack!
 0x3F8	1016	YouAreOutOfAmmunition		0x00571F2D	You are out of ammunition!
@@ -80,7 +80,7 @@ error_hex	error_dec	WeenieError	WeenieErrorWithString	handler_va	message
 0x45F	1119	HouseEvicted		0x00572851	You do not own a house!
 0x466	1126	YouMustHaveDarkMajestyToUsePortal		0x005723DD	You must purchase Asheron's Call: Dark Majesty to interact with that portal.\n
 0x469	1129	YouHaveUsedAllTheHooks		0x005728E7	You have used all the hooks you are allowed to use for this house.\n
-0x46A	1130	TradeAiDoesntWant	DoesntKnowWhatToDoWithThat	0x0057225B	 doesn't know what to do with that.\n
+0x46A	1130	TradeAiDoesntWant	DoesntKnowWhatToDoWithThat	0x0057225B	%s doesn't know what to do with that.\n
 0x474	1140	YouMustCompleteQuestToUsePortal		0x0057240F	You must complete a quest to interact with that portal.\n
 0x47F	1151	YouMustOwnHouseToUseCommand		0x0057281F	You must own a house to use this command.
 0x480	1152	YourMonarchDoesNotOwnAMansionOrVilla		0x00572883	Your monarch does not own a mansion or a villa!
@@ -151,8 +151,8 @@ error_hex	error_dec	WeenieError	WeenieErrorWithString	handler_va	message
 0x4CA	1226		Only_MayUseItemMagic	0x00572D27	Only %s may use that item's magic.
 0x4CB	1227		YouMustSpecialize_ToUseItemMagic	0x00572D5A	You must have %s specialized to use that item's magic.
 0x4CC	1228	YouHaveBeenInPKBattleTooRecently		0x0057305C	You have been involved in a player killer battle too recently to do that!\n
-0x4CE	1230		AiRefuseItemDuringEmote	0x00572AF9	 is too busy to accept gifts right now.\n
-0x4CF	1231		CannotAcceptStackedItems	0x00572AB5	 cannot accept stacked objects. Try giving one at a time.\n
+0x4CE	1230		AiRefuseItemDuringEmote	0x00572AF9	%s is too busy to accept gifts right now.\n
+0x4CF	1231		CannotAcceptStackedItems	0x00572AB5	%s cannot accept stacked objects. Try giving one at a time.\n
 0x4D0	1232	YouFailToAlterSkill		0x00573639	You have failed to alter your skill.\n
 0x4D1	1233		Your_SkillMustBeTrained	0x00573662	Your %s skill must be trained, not untrained or specialized, in order to be altered in this way!\n
 0x4D2	1234		NotEnoughSkillCreditsToSpecialize	0x00573676	You do not have enough skill credits to specialize your %s skill.\n
@@ -165,8 +165,8 @@ error_hex	error_dec	WeenieError	WeenieErrorWithString	handler_va	message
 0x4D9	1241		CannotUntrain_SkillButRecoveredXP	0x00573738	Although you cannot untrain your %s skill, you have succeeded in recovering all the experience you had invested in it.\n
 0x4DA	1242		TooManyCreditsInSpecializedSkills	0x005736E8	You have too many credits invested in specialized skills already! Before you can specialize your %s skill, you will need to unspecialize some other skill.\n
 0x4DD	1245	YouHaveFailedToAlterAttributes		0x0057374C	You have failed to alter your attributes.\n
-0x4DE	1246		AttributeTransferFromTooLow	0x00573775	
-0x4DF	1247		AttributeTransferToTooHigh	0x00573775	
+0x4DE	1246		AttributeTransferFromTooLow	0x00573775	%s\n
+0x4DF	1247		AttributeTransferToTooHigh	0x00573775	%s\n
 0x4E0	1248	CannotTransferAttributesWhileWieldingItem		0x005737D2	You are currently wielding items which require a certain level of skill. Your attributes cannot be transferred while you are wielding these items. Please remove these items and try again.\n
 0x4E1	1249	YouHaveSucceededTransferringAttributes		0x005737FB	You have succeeded in transferring your attributes!\n
 0x4E2	1250	HookIsDuplicated		0x00573544	This hook is a duplicated housing object. You may not add items to a duplicated housing object. Please empty the hook and allow it to reset.\n
@@ -190,15 +190,15 @@ error_hex	error_dec	WeenieError	WeenieErrorWithString	handler_va	message
 0x4F4	1268		FailsToAffectYou_TheyCannotAffectAnyone	0x00574657	%s fails to affect you because $s cannot affect anyone!\n
 0x4F5	1269		FailsToAffectYou_YouCannotBeHarmed	0x0057466E	%s fails to affect you because you cannot be harmed!\n
 0x4F6	1270		FailsToAffectYou_TheyAreNotPK	0x0057468F	%s fails to affect you because %s is not a player killer!\n
-0x4F7	1271		FailsToAffectYou_YouAreNotPK	0x005746A6	 fails to affect you because you are not a player killer!\n
+0x4F7	1271		FailsToAffectYou_YouAreNotPK	0x005746A6	%s fails to affect you because you are not a player killer!\n
 0x4F8	1272		FailsToAffectYou_NotSamePKType	0x0057470C	%s fails to affect you because you are not the same sort of player killer as %s!\n
-0x4F9	1273		FailsToAffectYouAcrossHouseBoundary	0x005747BC	 fails to affect you across a house boundary!\n
-0x4FA	1274		IsAnInvalidTarget	0x00573B38	 is an invalid target.\n
+0x4F9	1273		FailsToAffectYouAcrossHouseBoundary	0x005747BC	%s fails to affect you across a house boundary!\n
+0x4FA	1274		IsAnInvalidTarget	0x00573B38	%s is an invalid target.\n
 0x4FB	1275		YouAreInvalidTargetForSpellOf_	0x00573B7C	You are an invalid target for the spell of %s.\n
 0x4FC	1276	YouArentTrainedInHealing		0x005739E8	You aren't trained in healing!
 0x4FD	1277	YouDontOwnThatHealingKit		0x00573A1A	You don't own that healing kit!
 0x4FE	1278	YouCantHealThat		0x00573A4C	You can't heal that!
-0x4FF	1279		IsAtFullHealth	0x00573A7E	 is already at full health!
+0x4FF	1279		IsAtFullHealth	0x00573A7E	%s is already at full health!
 0x500	1280	YouArentReadyToHeal		0x00573AD4	You aren't ready to heal!
 0x501	1281	YouCanOnlyHealPlayers		0x00573B06	You can only use Healing Kits on player characters.
 0x502	1282	LifestoneMagicProtectsYou		0x00573CEE	The Lifestone's magic protects you from the attack!\n
@@ -208,11 +208,11 @@ error_hex	error_dec	WeenieError	WeenieErrorWithString	handler_va	message
 0x506	1286	CantDoThatTradeInProgress		0x00573984	You can't do that -- you're trading!
 0x507	1287	OnlyNonPKsMayEnterPKLite		0x005745F3	Only Non-Player Killers may enter PK Lite. Please see @help pklite for more details about this command.\n
 0x508	1288	YouAreNowPKLite		0x00574625	A cold wind touches your heart. You are now a Player Killer Lite.\n
-0x509	1289		HasNoSpellTargets	0x00573BAF	 has no appropriate targets equipped for this spell.\n
+0x509	1289		HasNoSpellTargets	0x00573BAF	%s has no appropriate targets equipped for this spell.\n
 0x50A	1290		YouHaveNoTargetsForSpellOf_	0x00573C05	You have no appropriate targets equipped for %s's spell.\n
-0x50B	1291		IsNowOpenFellowship	0x00574874	 is now an open fellowship; anyone may recruit new members.\n
-0x50C	1292		IsNowClosedFellowship	0x005748C8	 is now a closed fellowship.\n
-0x50D	1293		IsNowLeaderOfFellowship	0x0057491C	 is now the leader of this fellowship.\n
+0x50B	1291		IsNowOpenFellowship	0x00574874	%s is now an open fellowship; anyone may recruit new members.\n
+0x50C	1292		IsNowClosedFellowship	0x005748C8	%s is now a closed fellowship.\n
+0x50D	1293		IsNowLeaderOfFellowship	0x0057491C	%s is now the leader of this fellowship.\n
 0x50E	1294		YouHavePassedFellowshipLeadershipTo_	0x00574970	You have passed leadership of the fellowship to %s\n
 0x50F	1295	YouDoNotBelongToAFellowship		0x00574984	You do not belong to a Fellowship.
 0x510	1296		MaxNumberOf_Hooked	0x00574D53	You may not hook any more %s on your house.  You already have the maximum number of %s hooked or you are not permitted to hook any on your type of house.\n
@@ -221,17 +221,17 @@ error_hex	error_dec	WeenieError	WeenieErrorWithString	handler_va	message
 0x514	1300		MaxNumberOf_HookedUntilOneIsRemoved	0x00574DDB	You now have the maximum number of %s hooked.  You cannot hook any additional %s until you remove one or more from your house.\n
 0x515	1301		NoLongerMaxNumberOf_Hooked	0x00574DFF	You no longer have the maximum number of %s hooked.  You may hook additional %s.\n
 0x516	1302	YouAreNotPermittedToUseThatHook		0x00574E23	You are not permitted to use that hook.\n
-0x517	1303		IsNotCloseEnoughToYourLevel	0x005749B6	 is not close enough to your level.\n
+0x517	1303		IsNotCloseEnoughToYourLevel	0x005749B6	%s is not close enough to your level.\n
 0x518	1304		LockedFellowshipCannotRecruit_	0x00574BC2	This fellowship is locked; %s cannot be recruited into the fellowship.\n
 0x519	1305	LockedFellowshipCannotRecruitYou		0x00574C14	The fellowship is locked, you were not added to the fellowship.\n
 0x51A	1306	ActivationNotAllowedNotOwner		0x00573C26	Only the original owner may use that item's magic.
 0x51B	1307		YouHaveEnteredThe_Channel	0x005743C7	You have entered the %s channel.\n
 0x51C	1308		YouHaveLeftThe_Channel	0x005743DB	You have left the %s channel.\n
-0x51E	1310		WillNotReceiveMessage	0x00574A0A	 will not receive your message, please use urgent assistance to speak with an in-game representative\n
+0x51E	1310		WillNotReceiveMessage	0x00574A0A	%s will not receive your message, please use urgent assistance to speak with an in-game representative\n
 0x51F	1311		MessageBlocked_	0x00574A4E	Message Blocked: %s
 0x520	1312	YouCannotAddPeopleToHearList		0x00574B18	You cannot add anymore people to the list of players that you can hear.\n
-0x521	1313		HasBeenAddedToHearList	0x00574A90	 has been added to the list of people you can hear.\n
-0x522	1314		HasBeenRemovedFromHearList	0x00574AD4	 has been removed from the list of people you can hear.\n
+0x521	1313		HasBeenAddedToHearList	0x00574A90	%s has been added to the list of people you can hear.\n
+0x522	1314		HasBeenRemovedFromHearList	0x00574AD4	%s has been removed from the list of people you can hear.\n
 0x523	1315	YouAreNowDeafTo_Screams		0x00574B4A	You are now deaf to player's screams.\n
 0x524	1316	YouCanHearAllPlayersOnceAgain		0x00574B7C	You can hear all players once again.\n
 0x525	1317		FailToRemove_FromLoudList	0x00574BAE	You fail to remove %s from your loud list.\n
@@ -256,7 +256,7 @@ error_hex	error_dec	WeenieError	WeenieErrorWithString	handler_va	message
 0x538	1336		AccountOf_WasNotUnbannedFromAllegiance	0x00574113	The account of %s was not unbanned from the allegiance.\n
 0x539	1337		AccountOf_IsBannedFromAllegiance	0x00574127	The account of %s has been banned from the allegiance.\n
 0x53A	1338		AccountOf_IsUnbannedFromAllegiance	0x0057413B	The account of %s is no longer banned from the allegiance.\n
-0x53B	1339		ListOfBannedCharacters	0x0057414F	Banned Characters: 
+0x53B	1339		ListOfBannedCharacters	0x0057414F	Banned Characters: %s\n
 0x53E	1342		IsBannedFromAllegiance	0x00573D20	%s is banned from the allegiance!\n
 0x53F	1343		YouAreBannedFromAllegiance	0x00573D34	You are banned from %s's allegiance!\n
 0x540	1344	YouHaveMaxAccountsBanned		0x00573D48	You have the maximum number of accounts banned.!\n
@@ -289,7 +289,7 @@ error_hex	error_dec	WeenieError	WeenieErrorWithString	handler_va	message
 0x55B	1371		YouSuccededAcquiringAugmentation	0x00575036	Congratulations! You have succeeded in acquiring the %s augmentation.\n
 0x55C	1372		YouSucceededRecoveringXPFromSkill_AugmentationNotUntrainable	0x00574F46	Although your augmentation will not allow you to untrain your %s skill, you have succeeded in recovering all the experience you had invested in it.\n
 0x55D	1373	ExitTrainingAcademyToUseCommand		0x00573CBC	You must exit the Training Academy before that command will be available to you.\n
-0x55E	1374		AFK	0x00574449	
+0x55E	1374		AFK	0x00574449	%s
 0x55F	1375	OnlyPKsMayUseCommand		0x00574810	Only Player Killer characters may use this command!\n
 0x560	1376	OnlyPKLiteMayUseCommand		0x00574842	Only Player Killer Lite characters may use this command!\n
 0x561	1377	MaxFriendsExceeded		0x0057436D	You may only have a maximum of 50 friends at once. If you wish to add more friends, you must first remove some.

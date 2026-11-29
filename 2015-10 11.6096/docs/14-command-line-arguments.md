@@ -3,9 +3,13 @@
 Complete reference for `acclient.exe`, derived from the binaries rather than
 from documentation. **Everything here is identical in 11.4186 and 11.6096** —
 every function involved compares byte-for-byte between the two builds, except
-`Client::Client`, which differs only in ending `ret 4` instead of `ret` (doc 13
-§5), so no argument was added, removed or changed in 2015. (Corrected
-2026-11-28: `Client::Client` is not byte-identical.)
+`Client::Client`, which differs only in ending `ret 4` instead of `ret`, and
+`gmClient::gmClient`, which gained a `push 0` before its call to
+`Client::Client` (doc 13 §5), so no argument was added, removed or changed in
+2015. (Corrected 2026-11-28: `Client::Client` is not byte-identical. Corrected
+2026-11-28, third pass: `gmClient::gmClient` was not named as a second
+exception. It is `0x00402630` → `0x00402810`, and the two bytes `6A 00` at
+`+0x0A` are its only difference once relocated operands are masked.)
 
 ---
 
@@ -23,6 +27,10 @@ and long (full-name) form are supported. Long-form names are matched
 falls back to the long-form lookup).
 
 One argument, **`usemem`, does nothing at all** — see §5.
+
+For running several clients at once, two arguments matter: leave `rodat` off,
+and give each client its own `prefs` file. Both are covered at the end of §1.
+(Added 2026-11-28, third pass.)
 
 ---
 
@@ -50,6 +58,89 @@ One argument, **`usemem`, does nothing at all** — see §5.
 > requests `GENERIC_READ|GENERIC_WRITE` while always sharing `FILE_SHARE_READ`
 > only, so one such client stops every later client from opening the DATs.
 > Addresses are 11.4186; all three functions behave identically in 11.6096.
+
+### `rodat` traced, and what it means for several clients
+
+(Added 2026-11-28, third pass. Addresses are 11.4186 unless marked. Static
+analysis; nothing was executed.)
+
+**The chain.** The flag at `Client+0x70` is preset to 1 (`0x00412BB3`) and is
+rewritten only if `rodat` appears on the command line. `Client::Init` reads it
+(`mov edi,[esi+0x70]` at `0x00411F03`) and passes `flag != 0` as the third
+argument of `Client::InitDatabase`. From there it goes through
+`gmCLCache::Init` (`0x0058AA40`) to `CLCache::Init`, which stores it at
+`CLCache+0x1EC` (`0x004F9D2F`). The only other writer of that byte is the
+constructor, which sets 1 (`0x004FC436`). All four places that open a DAT read
+it:
+
+| DAT | Opened by | Flag site, 11.4186 / 11.6096 | Open flags |
+|---|---|---|---|
+| `client_portal.dat` | `CLCache::Init` | `0x004F9EB6` / `0x004FAA56` | 2, plus 4 if read-only |
+| `client_local_*.dat` | `CLCache::SetLanguageInternal` | `0x004F8D6C` / `0x004F990C` | 3, plus 4 if read-only |
+| `client_cell_*.dat` | `CLCache::SetRegion` | `0x004F8889` / `0x004F9429` | 3, plus 4 if read-only, plus 8 if the file was not found |
+| `client_highres.dat` | `CLCache::LoadHighResDat` | `0x004FA2E3` / `0x004FAE83` | 2, plus 4 if read-only |
+
+(The portal site also adds 1 when `CLCache::Init`'s fourth argument is
+non-zero; `Client::InitDatabase` passes 0, `push 0` at `0x00412D5B`.)
+
+`DiskDev::Open_File` (`0x00676D20`) turns the flags into a single `CreateFile`
+call. Flag value 4 selects `GENERIC_READ`; without it the request is
+`GENERIC_READ|GENERIC_WRITE` (`0x00676DAD`; 11.6096 `0x00677E0D`). The share
+mode is `FILE_SHARE_READ` in both cases. The disposition is `OPEN_EXISTING`, or
+`CREATE_ALWAYS` when flag value 8 is set (`0x00676D9E`).
+
+**The default is the multi-client mode.** With no `rodat`, or a bare `-rodat`,
+every DAT is opened for reading with read sharing, so any number of clients can
+run from one directory.
+
+**Every value means read-write.** The value is never parsed, only tested for
+being empty. `-rodat on`, `-rodat off`, `-rodat 0` and `-rodat 1` all open the
+DATs read-write.
+
+**A read-write client must be alone.** It asks for write access while sharing
+read only. Under the Win32 sharing rules that open fails while any other client
+holds the file, and once it succeeds no other client can open the file. (This
+is the operating system's rule applied to the flags above; it was not run.)
+
+**A failed open is not retried.** `Open_File` makes one attempt and returns −2,
+and none of the four opening functions tries again. The `DiskController` layer
+between them was not read line by line.
+
+| DAT | On a failed open |
+|---|---|
+| portal | `CLCache::Init` returns false; `Client::InitDatabase` shows message box `0xC9` (`0x00412DBE`) and `Client::Init` fails |
+| local | `SetLanguageInternal` returns false with no message (`0x004F8ECD`–`0x004F8EF8`); `InitDatabase` returns that and `Init` fails. A local DAT that is not *found* does get a box, `0xCA` at `0x004F8D09` |
+| cell | `CLCache::OnServerInterrogation`, the caller, shows box `0xC9` and calls `Turbine::Debug::Abort` (`0x004FA5C7`–`0x004FA5D4`), which ends in `_exit(0)` |
+| highres | skipped with no message, whether missing or unopenable (`0x004FA2DD`, `0x004FA369`); the client runs without it |
+
+**A read-only client cannot take a server DAT patch, and exits if one
+arrives.** Every write is gated on the controller's read-only byte
+(`DiskController+5`, tested in `SaveDataEx` at `0x00671116`). A DDD data message
+still queues a save, the save fails, and `CLCache::OnSaveRequestFinished`
+(`0x004FC310`; 11.6096 `0x004FCEB0`) then shows message box `0xCF` and calls
+`Turbine::Debug::Abort`. To take a patch, run one client alone with `-rodat 1`,
+then go back to the default. Whether a given server sends DDD data at all
+cannot be read from the binary.
+
+**Where the DATs are looked for.** `LookFile::LookForFile` (`0x00671960`) tries
+the current directory (`get_cwd` at `0x00671A5F`) and then the directory named
+by the `PROJECT_DAT` environment variable (`0x00671AAB`). An earlier
+conditional check at `0x00671A12` was not traced, and the registry lookup that
+follows is the dead branch described in doc 08 §7.
+
+### `prefs` with several clients
+
+(Added 2026-11-28, third pass.) Without `-prefs`, the preferences file is
+`<current directory>\UserPreferences.ini` if that file exists, and otherwise
+`<My Documents>\Asheron's Call\UserPreferences.ini`. `gmClient::gmClient` makes
+that choice (`0x00402721`–`0x004027EC`) and stores it at `Client+0x64`;
+`-prefs <file>` is type `0x32` and overwrites the same field (`0x004123AD`).
+The file is read at startup and written at exit, so clients that share it
+overwrite one another and the last to save wins. That is inference from the
+call structure (doc 08 §7). Giving each client its own `-prefs <file>`
+separates their settings. The keymap, journal, UI-layout and screenshot paths
+are built from the *directory* of that file, so put each client's file in its
+own directory if those should be separate as well.
 
 ## 2. Game and login arguments — `gmClient::BuildCommandLineArgs`
 
@@ -148,7 +239,9 @@ that function has **zero callers** in `.text` and is reachable only virtually.
 `WinMain` inlines the equivalent: it calls `GetCommandLineA`, then the `Convert`
 thunk, then invokes `ParseArgs` through the vtable. (`ParseCommandLine` itself
 does the same `Convert` + virtual-`ParseArgs` sequence, but nothing was found to
-invoke it.)
+invoke it.) (Added 2026-11-28, third pass: there is a second `ParseCommandLine`
+overload at `0x00409750`, vtable slot `+0x14`; `0x00409650` is slot `+0x18`.
+Neither has a direct caller.)
 
 `ArgumentParser::EvaluateCommandLineArg` switches on the argument's type code.
 The type code is a bitfield, not an enum. Its low nibble is the arity, which

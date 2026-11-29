@@ -15,7 +15,7 @@ than stated.**
 
 | Claim | Finding |
 |---|---|
-| "The client leaks memory over time" | **Confirmed** — four independent leaks, plus a structural amplifier. Two more were reported externally, and on re-examination **neither is a leak** (§4b, leaks 5 and 6). (Corrected 2026-11-28: previously "five", counting leak 6.) |
+| "The client leaks memory over time" | **Confirmed** — three independent leaks (the palette, the null-weenie table, and `IconData` on relog), plus a structural amplifier. Two more were reported externally, and on re-examination **neither is a leak** (§4b, leaks 5 and 6). (Corrected 2026-11-28: previously "five", counting leak 6. Third pass: the count was then written as "four"; this report documents three.) |
 | "Icon files are not being freed" | **Not supported as stated.** All 17 icon-DID acquisitions are correctly refcounted and released. But icon *pixel* memory does leak, through a different object (`IconData`) on a different trigger — and **item-appearance memory leaks badly through `Palette`, see §0b** |
 | "Looting makes it worse" | **Confirmed.** Two separate mechanisms: server messages about objects the client has not yet materialized (§2), and a leaked 8 KB palette for every item appearance loaded (§0b) |
 
@@ -68,9 +68,14 @@ so every manufactured palette settles at 1 and is never destroyed. There are
 three creation sites: `CPartArray::SetPalette`, `PalShift::MakeNewSurface` and
 `ClientCharGenState::ClientCharGenState`. Every reference later taken on such a
 palette has a matching release, so the factory's increment is the one genuinely
-unpaired reference. The references taken are each part's `shiftPal` and each
-palettized surface's `copyRef` at `0x0050DF4B` / `0x00535EBF`. PalShift's
-cleanup releases its palette both explicitly and through `CSurface::Destroy`.
+unpaired reference. The references taken are each part's `shiftPal`
+(`copyRef` at `0x0050DF4B`), one per copied surface of every part that received
+the palette (`copyRef` at `0x00535EBF`), and Morph's AddRef (`call [edx+0x10]`
+at `0x00518DEC`). PalShift's cleanup releases its palette both explicitly and
+through `CSurface::Destroy`. (Third pass, 2026-11-28: "each palettized surface"
+was too narrow. `CSurface::UsePalette` tests only `+0x20` and the handler, and
+`CSurface::Serialize` sets handler 1 on every load, so every copied surface of a
+matching part takes a reference.)
 (Corrected 2026-11-28: this previously said each site "pairs with exactly one
 release" and that "nothing calls `copyRef` on a fresh palette". Both are false.
 The full accounting is in doc 12 §0b.)
@@ -270,8 +275,27 @@ services **every** cache each tick, not a subset.
 > cap.
 >
 > In steady state each list holds about its ideal size, because `UseTime` trims
-> only above ideal. Examples: GfxObj 100, ImgTex 100, RenderSurface 100,
-> CSurface 50, Palette 60.
+> only above ideal. Examples: GfxObj 100, ImgTex 100, CSurface 50, Palette 60,
+> and up to 100 `RenderSurface`s of the UI categories (6 and 10), the only
+> ones that are freelistable.
+>
+> **Third pass (2026-11-28).**
+> - 59 of the 68 DBObj-family vtables use the stub. Nine override the slot:
+>   Font, FontLocal, EnumMapper, RenderMesh, RenderMaterial, MaterialInstance,
+>   MaterialModifier, RenderTexture and RenderTextureD3D.
+> - 65 registrations exist, but only **56 caches are constructed** (46 in
+>   `CLCache::Init_Internal`, 10 in `gmCLCache::Init_Internal`), so the live
+>   totals are Σideal 1,277 / Σmax 3,821. `m_bRecycle` is 0 in all 65, not only
+>   type 12, so the recycle branch of `GetFreeObj` is dead.
+> - **The freelist is a working cache.** A freelisted object stays in the cache
+>   hash. When its ID is requested again, `GetIfInMemory` takes it off the list
+>   and `AsyncCache::BlockingGet` (`0x00418670`) calls only vtable `+0x28`
+>   (`0x00418741`), because `FreeObject` cleared the loaded flag. For the main
+>   types that slot is the same stub. Nothing is reloaded, and nothing leaks on
+>   reuse. Shrinking the lists therefore trades memory for disk reads.
+> - `Destroy` is also called at the top of `UnPack` for 13 pack types and from
+>   `GetFreeObj`. `CGfxObj::InitLoad` prunes the drawing BSP; everything else is
+>   kept.
 >
 > The bound above therefore still holds, but in *objects*, not in bytes, and the
 > retained memory is not "hundreds of KB". It cannot be sized without the DAT
@@ -326,6 +350,16 @@ called from:
 
 - `UIQueueManager::ProcessEphemeralNetBlob` (acclient.c:395421)
 - `UIQueueManager::HandleOrderingForBlob` (acclient.c:395530)
+
+> **Correction (2026-11-28, third pass): only `HandleOrderingForBlob` is live.**
+> `UIQueueManager::UseTime` reaches `ProcessEphemeralNetBlob` only when
+> `GetOrderingType` returns `0x80000000` in `edx` (`cmp edx,0x80000000` at
+> `0x0055D382`; 11.6096 `0x0055E0A2`). But `GetOrderingType` (`0x005AA320`) is
+> `and edx,0x1F000000; xor eax,eax`, so the compare is never equal and every
+> blob goes to `HandleOrderingForBlob`. The other callers of
+> `ProcessEphemeralNetBlob` only drain lists that it alone fills. The leak
+> itself is unaffected: the live site is the one that matters. Limit: virtual
+> calls through slot `+0x28` were checked only through the singleton's users.
 
 Both are the **defer path**: a server game-event arrives naming an object the
 client does not yet have, so a placeholder weenie is parked and the message
@@ -441,14 +475,22 @@ texture per UI surface (call at 124970–124976).
 `D3DPOOL_DEFAULT` VRAM objects (136532, 365482, 687250, 687549). Both periodic
 purge paths require the flag (131206, 131609).
 
-(Added 2026-11-28.) There are two further reclaim paths, and neither changes
-the conclusion, because both release only the D3D-side payload:
+(Added 2026-11-28.) There are two further reclaim paths. Neither responds to
+memory pressure, so neither changes the conclusion:
 
 - `GraphicsResource::PurgeResources` (`0x00446BD0`) runs on device reset and
-  `FlushGraphicsResources`. It does **not** test the flag; it calls slot `+0x08`
-  on every resource not already lost.
+  `FlushGraphicsResources` (a texture-detail change), and at device startup and
+  shutdown. It does **not** test the flag; it calls slot `+0x08` on every
+  resource not already lost. **That includes the system-memory texture
+  shadows**: their slot is `RenderTextureD3D::PurgeResource` (`0x006953B0`),
+  which releases the D3D texture. They are rebuilt on restore.
 - `DiscardResourceBytes` (`0x00447270`) is an LRU purge run on
-  `D3DERR_OUTOFVIDEOMEMORY`.
+  `D3DERR_OUTOFVIDEOMEMORY`. It tests the flag, so it is VRAM-only.
+
+(Corrected 2026-11-28, third pass: this said both paths release only the
+D3D-side payload of VRAM objects. `PurgeResources` also drops the system-memory
+shadows, so "never reclaimable" below means "not until the next device reset,
+and then only until they are rebuilt".)
 
 **Therefore `PurgeOldGraphicsResources` cannot free a single byte of system
 RAM.** It is a VRAM-only mechanism. Additionally, `PurgeResource` never destroys
@@ -584,9 +626,15 @@ reachable *through `PurgeOldResources`* for either class.
 > **Correction (2026-11-28).** Two of the supporting claims above are wrong.
 > The verdict does not change.
 >
-> 1. **Leaf objects are built.** `RenderTexture::Allocate` (`0x0044C4D0`) and
->    `RenderSurface::Allocate` (`0x004443D0`) are tail-jumps straight into the
->    base constructors, so "exactly one caller" and "two callers" undercount.
+> 1. **Leaf `RenderSurface`s are built; leaf `RenderTexture`s are not.**
+>    (Corrected 2026-11-28, third pass: this item said the DB allocators are
+>    tail-jumps straight into the base constructors. They reference them only on
+>    their `DBCache::IsRunTime() == 0` branch. `RenderSurface::Allocator`
+>    (`0x004443A0`) and `RenderTexture::Allocator` (`0x0044C4A0`) call
+>    `IsRunTime` (`0x004137C0`), which returns a byte the `DBCache` constructor
+>    sets to 1 (`0x004150C8`), and at run time jump through `render_device`
+>    vtable `+0x10` / `+0x14` to the D3D factories. So the statement above that
+>    no leaf `RenderTexture` is constructed stands.)
 >    `RenderDevice::CreateLocalSurface` *is* dispatched: it is `RenderDeviceD3D`
 >    vtable slot `+0xC` (`0x007E5500`+0xC = `0x0054F130`), called through
 >    `render_device` from 14 sites. Two of those are in `IconData::RenderIcons`,
@@ -787,7 +835,27 @@ the binary and still bounded to one table per weapon type wielded.
 
 ### A further candidate: `m_PendingGets` under sustained prefetch
 
-This one is plausible and **could not be settled statically.**
+This one was plausible and, when first written, could not be settled statically.
+
+> **Settled (2026-11-28, third pass): it does not grow in normal play.**
+> - `FormGetRequest` has five callers, all `AsyncGet` / `AddToAsyncGet`, and the
+>   only user of those through the cache singleton is
+>   `DBCachePrefetchCallback::PreFetch`.
+> - `DBCache::PreFetch` (`0x00414C80`; 11.6096 `0x00414FE0`) reaches it only
+>   when the ID is neither in memory nor on disk (`IsOnDisk`, `0x004185E0` →
+>   `DiskController::IsMember`). With complete local DATs no request is ever
+>   created, so `m_PendingGets` stays empty. Landblocks actually load through
+>   the blocking `Get`.
+> - Standing still, `CellManager::PreFetchCells` (`0x00455820`) exits early when
+>   all cells are available and the landblock is unchanged.
+> - If an ID *is* missing, the client sends a DDD request and keeps about 150
+>   bytes per distinct missing ID until the server answers. That is bounded by
+>   the missing set.
+>
+> Not checked: whether a given install's DATs are complete, and a possible race
+> when a request is added to a context already queued for completion. The text
+> below is kept as written; its "funnels all prefetches" premise holds only for
+> IDs missing from the local DATs.
 
 `m_PendingGets` (the async duplicate-request dedupe hash) does not self-retire.
 Entries are inserted by `HashAndEnqueue` (86743) and removed **only** by
@@ -809,13 +877,68 @@ question. (The related in-flight filter `m_hashRequestedIDs` *is* correctly
 erased per request in `OnTopLevelRequestFinished` (81036), so that set is fine.)
 
 There is also no timeout on net-sourced gets — no Cancel/Abort/Timeout API exists
-in the `AsyncCache` family, and `OnAsyncGetFromOtherSourcesFailed` (85466) is
-dead code. A dropped DDD reply hangs that get and its context indefinitely.
+in the `AsyncCache` family. A dropped DDD reply hangs that get and its context
+indefinitely. (Corrected 2026-11-28, third pass: this said
+`OnAsyncGetFromOtherSourcesFailed` (85466) is dead code. It is vtable slot
+`+0x90`, called from `CLCache::UseTime` at `0x004FC1B2` when the server sends
+DDD error `0xF7E4`. So an *error* reply completes the get; only a dropped reply
+hangs it.)
 
 **One-shot leaks, not symptom-relevant:** `gmCGAppearancePage` char-gen drops
 creation refs after `Graphic` AddRefs them (186490–186492, 186608–186613,
 186633–186638); `VividTargetIndicator`'s constructor drops up to 12 Gets
 (290051).
+
+### Found in the third pass (2026-11-28)
+
+**Motion queues grow on objects more than 96 m away.** Mechanism verified in the
+binary; the rate is not measured.
+
+- Each motion message (`0xF74C` → `CPhysicsObj::unpack_movement` →
+  `CMotionInterp::DoInterpretedMotion`) does `new 0x10` in
+  `CMotionInterp::add_to_queue` (`0x00527B80`; 11.6096 `0x00528790`) and again
+  in `MotionTableManager::add_to_queue` (`0x0051BFE0`). Nothing on that path
+  tests distance or the active bit.
+- The queues drain through `CheckForCompletedMotions` and `AnimationDone`, which
+  run only for active objects (or at exit-world and teardown).
+- `CPhysicsObj::update_object` clears the active bit every tick when
+  `player_distance > 96.0` (`fcomp [0x7C6AFC]` at `0x00515D98`,
+  `and [esi+0xAC],~0x80` at `0x00515DB2`).
+- So an object that stays beyond 96 m accumulates 16-byte nodes for every
+  motion the server reports. The memory returns when the object is deleted or
+  comes within range. Bounded by object lifetime; estimated at 0.35–0.7 MB/hr
+  per sustained message per second on far objects.
+- Whether the server sends motion for objects beyond 96 m cannot be shown from
+  the client, though its own `>= 96.0` branch in `MoveOrTeleport` expects it.
+- **Untested fix sketch.** The tail of `DoInterpretedMotion` already flushes
+  link animations for cell-less objects. Changing that test to "not active"
+  would flush for far objects too: `8B 81 90 00 00 00 85 C0 75 05` →
+  `F6 81 AC 00 00 00 80 90 75 05` at `0x00528455` (11.6096 `0x00529065`).
+  Caveat: wielded (parented) objects are also inactive, so their motions would
+  be flushed as well.
+
+**Use-after-free in the contract tracker.** Not a leak.
+`CPlayerSystem::UpdateContractTracker` (`0x0055F190`; 11.6096 `0x0055FF00`)
+calls `PackableHashTable<…CContractTracker>::remove` at `0x0055F1E9`, which
+frees the node with `operator delete`, and then writes seven dwords through the
+same node pointer (`0x0055F229`–`0x0055F256`). Trigger: opcode `0x315` with the
+delete flag for a contract already tracked.
+
+**`CLCache::UseTime` never releases the DDD queue's blob reference.** It pops
+the node, reads the buffer, then overwrites the only copy of the pointer
+(`xor esi,esi` at `0x004FC09E`); the other three queue consumers all decrement.
+One blob (0x50 bytes plus payload) per DDD message, which means a handful at
+login. Negligible.
+
+**Candidates, not confirmed.** Net queue 2 has a producer and no consumer
+(`Client::InitNet` creates queues 2, 10, 9, 4 and 5; only 4, 5, 9 and 10 are
+read), so any blob a server tagged with group 2 would be held until shutdown.
+Server pop-up dialogs (opcode `0x4`) create a `MessageDialog` (`new 0x690`) with
+no timeout or de-duplication, which matters only on unattended clients.
+
+**Audited and balanced.** All 168 `ProcessNetBlobData` handlers and the 16
+SmartBox opcodes were given a verdict; no per-message leak was found beyond the
+known palette path. That negative rests mainly on reading the decompilation.
 
 ---
 
@@ -1008,6 +1131,17 @@ during the bulk sweep.
 An xref scan across `.text`, `.rdata`, `.data` and `.data1` changes the earlier
 recommendation. "Dead" is not the same as "unreferenced":
 
+> **Added 2026-11-28, third pass.** The `DwExceptionFilter` cave itself contains
+> **43 relocation fixup sites** (`0x006B582A`…`0x006B5D26`; 11.6096
+> `0x006B676A`…`0x006B6C66`). They are inert only while the image loads at
+> `0x00400000`, which is the default for this EXE (no `DYNAMICBASE`). If the
+> image were ever rebased, the loader would add the delta to those 43 dwords and
+> corrupt any code written over them. Either keep patch code off those offsets,
+> or accept the dependence on the preferred base, which absolute addresses in
+> the patch code have anyway. A whole-image scan confirms the cave is otherwise
+> unreferenced: exactly one relocated dword points into its range (the dead
+> `push` at `0x006B5E00`), and no rel32 from outside targets it.
+
 | Candidate | VA | Size | Refs | Safe as cave? |
 |---|---|---|---|---|
 | **`DwExceptionFilter`** | **0x006B5820** | **1292 B** | 1 `.text` absolute (a function pointer that is never registered), 0 calls | **YES — best choice** |
@@ -1118,6 +1252,14 @@ AddRef'd. The sole caller (`CellManager`, 146696) unconditionally releases
 `m_pMaintainer == 0` (81441) it decrements a count it never incremented. That is a
 crash/corruption risk rather than a leak, and it deserves its own targeted check.
 
+> **Closed (2026-11-28, third pass): no defect.** The `CLandCell` constructor
+> (`0x00532C70`; 11.6096 `0x005339B0`) installs vtable `0x007C9310`
+> (`0x007CA0D8`), whose `Release` slot `+0x14` is `mov eax,1; ret`
+> (`0x005269F0`). The caller's release is a virtual call
+> (`call [edx+0x14]` at `0x00455A0A`; 11.6096 `0x00455B2A`), so a land cell hits
+> that stub and never reaches `DBObj::Release`. Doc 12's reading, that the
+> no-op `Release` is by design because land cells are array elements, is right.
+
 **Open questions requiring runtime data or the server:**
 
 - How often the server references an object whose `0xF745` never arrives. This
@@ -1148,3 +1290,18 @@ additions are marked "(Added 2026-11-28)". The substantive changes:
 
 The full record, including what was and was not independently re-checked, is in
 `VERIFICATION-2026-11-28.md` at the repository root.
+
+**Third pass (2026-11-28).** A different model then reviewed the second pass
+adversarially. The palette analysis above survived an explicit attempt to
+falsify it. Three statements added in the second pass were wrong and are
+corrected in place:
+
+- the claim that the DB allocators build leaf render objects (§4b);
+- the claim that both extra reclaim paths are VRAM-only (§4);
+- the leak count in §0.
+
+Also settled: `m_PendingGets` does not grow with complete DATs (§5), the
+`CLandCell` over-release lead is closed (§9), and one of the two listed feeders
+of the null-weenie table is dead code (§2). New in §5: motion-queue growth on
+far objects, and a use-after-free in the contract tracker. Third-pass changes
+are marked "third pass"; the record is Part 2 of `VERIFICATION-2026-11-28.md`.

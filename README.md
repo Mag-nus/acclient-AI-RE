@@ -64,7 +64,9 @@ which ties the subsystem reports together.
 - **The two builds are over 99.5% identical.** Once relocations are accounted
   for, only **46 functions of 32 bytes or more changed**, and all 46 are
   enumerated. Below that size, 117 pairs of per-object initializers also changed
-  (network data-rate constants), and a handful of functions are new.
+  (network data-rate constants), exactly eight functions are new, and two
+  physics functions changed only a data reference (they read a different timer),
+  which a relocation-masked diff cannot see.
   Cryptography, the DAT format, rendering, the UI framework and object
   maintenance have **zero** changed functions.
 - **Four memory leaks**, ranked with per-event costs. The dominant one —
@@ -73,13 +75,18 @@ which ties the subsystem reports together.
   publicly by someone else. It is independently verified here.
   - **The obvious six-byte fix is unsafe.** The leak currently masks a double
     free in `releasePalette`. Remove the leak and that double free runs on
-    ordinary object teardown, because each palettized surface's reference is
-    released last, through `releasePalette`.
+    ordinary object teardown, because the references held by a part's copied
+    surfaces are released last, through `releasePalette`.
   - The safe patch is fifteen bytes at three sites.
-- **The client never gives system RAM back.** Every texture keeps a permanent
-  system-memory copy, and DAT freelists retain fully loaded objects. So texture
-  detail, draw distance and freelist sizes are the footprint levers, beyond
-  the palette fix.
+- **The client never gives system RAM back under memory pressure.** Every
+  texture keeps a system-memory copy between device resets, recoloured surfaces
+  never share a texture, and DAT freelists retain fully loaded objects (as a
+  working cache). So texture detail, draw distance and freelist sizes are the
+  footprint levers, beyond the palette fix. `CLAUDE.md` lists the exact
+  preference names and values.
+- **Running many clients works by default, with one patch.** The single-instance
+  check must be patched out; after that, every DAT is opened read-only and
+  shareable. Background clients are already throttled to about 10 fps.
 - **The 2015 changes are one content patch**: an Enlightenment progression stat,
   PK-damage and Overpower ratings, a "Hear PK Deaths" chat filter, two new
   network opcodes, six emote types and four motion commands — plus a set of
@@ -147,6 +154,16 @@ substantive errors include:
 All are corrected in place and marked "(Corrected 2026-11-28)". The record is in
 `VERIFICATION-2026-11-28.md`.
 
+**A third pass the same day, by a different model, reviewed the second.** Its
+major conclusions held, including the palette analysis, which the third pass
+tried and failed to break. But eleven of the second pass's own statements were
+wrong, among them a DAT "hang" that cannot happen and a sound-probability "bug"
+that is not one. In nine of the eleven, every component had been read correctly
+and the consequence was drawn without checking the last link. Sampling 232
+claims that no pass had flagged found one error. Third-pass changes are marked
+"third pass" and recorded in Part 2 of the same file. Treat that as the pattern:
+each pass finds what the previous one got wrong, and none has been the last.
+
 **How to treat it.** The addresses, byte patterns and disassembly excerpts are
 mechanically derived and are the strongest material here. Prose interpretation —
 why something was done, what a subsystem is *for* — is weaker and occasionally
@@ -172,6 +189,8 @@ against it.** The scripts in `tools/` exist so you can.
 
 `tools/binary_diff.py` implements the relocation-exact comparison, with the four
 methods that gave wrong answers documented in its header so nobody repeats them.
+It masks every relocated operand, so it cannot see a function whose only change
+is *which* global it references; two such functions exist (see doc 13).
 `tools/relnorm.py` parses the PE relocation table.
 `tools/pdb_symbols_11.4186.pkl` is the parsed 11.4186 PDB — 39,948 function
 symbols with addresses, lengths and owning `.obj`.

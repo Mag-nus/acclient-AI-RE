@@ -334,10 +334,14 @@ Burn-on-cast is server-driven: `CastSpell` only reads `ComponentIsOwned`
 
 **Latent bug**: `DetermineComponentCategory` returns `8` on lookup failure
 (430925), and that value indexes the 7-element array unguarded at
-acclient.c:**431555, 431701, 431762**. Index 8 is `this+0x24`, the vfptr of the
-intrusive table embedded in `objectIDHash`, so the code walks that vtable as a
-list (`mov eax,[esi+eax*4+4]` at `0x5867F4`, the 431555 site). (Added
-2026-11-28.)
+acclient.c:**431555, 431701, 431762**. `componentLists[8]` reads the dword at
+`this+0x24`, the vfptr of the intrusive table embedded in `objectIDHash`
+(`mov eax,[esi+eax*4+4]` at `0x5867F4`, the 431555 site). The code does **not**
+then iterate that vtable as a list; it reads the list head as `*vfptr`
+(`mov ecx,[eax]` at `0x5867F8`), which is vtable slot 0 — a code pointer — and
+tries to walk a linked list starting from there, following the next pointer at
+offset 0 of raw code bytes. (Added 2026-11-28; corrected 2026-11-28, third pass:
+the list head is vtable slot 0, not the vtable walked as a list.)
 
 Auto-restock is `PlayerModule::desired_comps_` (function 513140, clamp 0..5000 at
 513152–513153) and `gmVendorUI::FillComponentList` (function **246299**), where
